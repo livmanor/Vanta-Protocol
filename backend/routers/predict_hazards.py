@@ -35,9 +35,17 @@ _503 = lambda name, reason="Model not trained / gate not passed.": JSONResponse(
 
 
 @router.get("/hazards/rain")
-async def hazard_rain():
-    """ML next-day heavy-rain probability (>= 15.6 mm). Cached 1 h."""
-    result = await predict_heavy_rain()
+async def hazard_rain(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD for a read-only archive replay."),
+):
+    """ML next-day heavy-rain probability (>= 15.6 mm). Cached 1 h for the default live call."""
+    try:
+        result = await predict_heavy_rain(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
         return _503("heavy_rain",
                     "Heavy-rain model not available. Run: python scripts/train_hazard_models.py --hazard rain")
@@ -45,14 +53,22 @@ async def hazard_rain():
 
 
 @router.get("/hazards/heatwave")
-async def hazard_heatwave():
+async def hazard_heatwave(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD for a read-only archive replay."),
+):
     """Next-day heat stress. Cached 1 h.
 
     200 with method=ml when the ERA5 heat-stress model is loaded.
     200 with method=rule_based (IMD 40 C forecast screen, probability null) when it is not.
     503 only when the weather fetch fails.
     """
-    result = await predict_heatwave()
+    try:
+        result = await predict_heatwave(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
         return _503("heatwave", "Heat forecast unavailable because the weather fetch failed.")
     return result
@@ -94,11 +110,19 @@ async def hazard_cyclone(
 
 
 @router.get("/hazards")
-async def hazard_summary():
-    """Summary of all three ML hazard predictions. Cached 1 h each."""
-    rain = await predict_heavy_rain()
-    heat = await predict_heatwave()
-    cyc = await predict_cyclone()   # no active system — returns model meta
+async def hazard_summary(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD. Rain and heat replay from the archive. Cyclone stays on the live feed."),
+):
+    """Summary of all three ML hazard predictions. Cached 1 h each for the default live call."""
+    try:
+        rain = await predict_heavy_rain(lat=lat, lng=lng, on_date=date)
+        heat = await predict_heatwave(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    cyc = await predict_cyclone()
     return {
         "heavy_rain": {**(rain or {}), "trained": rain is not None},
         "heatwave": heat or {

@@ -155,7 +155,14 @@ def test_hazard_endpoints_with_mocked_forecast(monkeypatch):
                 seen["wetbulb_max"] = float(X["wetbulb_max"].iloc[0]) if pd.notna(X["wetbulb_max"].iloc[0]) else None
         return real_infer(bundle, X)
 
+    async def _no_active_cyclone():
+        return {
+            "status": "live", "systems": [], "fetched_at": "2026-11-29T00:00:00+00:00",
+            "endpoint": "https://example.test/ibtracs", "name": "IBTrACS ACTIVE", "error": None,
+        }
+
     monkeypatch.setattr(mh, "_infer", _recording_infer)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _no_active_cyclone)
     _Client.calls = []
     with patch.object(mh.httpx, "AsyncClient", _Client):
         with TestClient(app) as client:

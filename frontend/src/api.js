@@ -214,6 +214,9 @@ export async function runAllAgents({
   if (inputs.area_query) params.set('area_query', inputs.area_query);
   if (inputs.event_start) params.set('event_start', inputs.event_start);
   if (inputs.event_end) params.set('event_end', inputs.event_end);
+  if (inputs.lat != null) params.set('lat', String(inputs.lat));
+  if (inputs.lng != null) params.set('lng', String(inputs.lng));
+  if (inputs.replay_date) params.set('replay_date', inputs.replay_date);
 
   const headers = {};
   const token = getStoredToken();
@@ -275,6 +278,9 @@ export async function runAllAgents({
         area_query: inputs.area_query || null,
         event_start: inputs.event_start || null,
         event_end: inputs.event_end || null,
+        lat: inputs.lat ?? null,
+        lng: inputs.lng ?? null,
+        replay_date: inputs.replay_date || null,
       }),
     });
     const payload = await res.json().catch(() => ({}));

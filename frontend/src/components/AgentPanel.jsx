@@ -41,6 +41,29 @@ const SUGGESTION_CHIPS = [
 const AGENT_IDS = ['predict', 'prepare', 'respond'];
 const MODEL_FORECAST_ORDER = ['rainfall', 'heavy_rain', 'heatwave', 'cyclone'];
 
+function istDateString(offsetDays = 0) {
+  const shifted = new Date(Date.now() + 5.5 * 3600000 + offsetDays * 86400000);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function zoneLatLng(zone) {
+  const polygon = zone?.polygon;
+  if (polygon?.type === 'Point' && Array.isArray(polygon.coordinates) && polygon.coordinates.length >= 2) {
+    const lng = Number(polygon.coordinates[0]);
+    const lat = Number(polygon.coordinates[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  if (zone?.lat != null && zone?.lng != null) {
+    const lat = Number(zone.lat);
+    const lng = Number(zone.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  return null;
+}
+
 function ModelForecastPanel({ forecasts }) {
   if (!forecasts) return null;
   const cards = MODEL_FORECAST_ORDER.map((id) => forecasts[id]).filter(Boolean);
@@ -66,6 +89,21 @@ function ModelForecastPanel({ forecasts }) {
               <p className="text-[14px] text-[#475569]">
                 {card.available ? card.headline : `Unavailable. ${card.unavailable_reason || 'Model output is unavailable.'}`}
               </p>
+              {card.mode === 'replay' && (
+                <div className="text-[12px] text-[#09090B]">Historical replay · read-only</div>
+              )}
+              {card.location_scope && (
+                <div className="text-[12px] text-[#64748B]">Location: {card.location_scope}{card.location?.distance_km != null ? ` · ${card.location.distance_km} km from the training cell` : ''}</div>
+              )}
+              {card.feature_through && (
+                <div className="text-[12px] text-[#64748B]">Features through {card.feature_through}</div>
+              )}
+              {card.values?.actual_rain_mm != null && (
+                <div className="text-[12px] text-[#09090B]">Archive actual: {card.values.actual_rain_mm} mm{card.values.actual_heavy == null ? '' : card.values.actual_heavy ? ' · heavy day' : ' · below 15.6 mm'}</div>
+              )}
+              {card.values?.actual_tmax_c != null && (
+                <div className="text-[12px] text-[#09090B]">Archive actual max: {card.values.actual_tmax_c} °C</div>
+              )}
               {card.for_date && (
                 <div className="text-[12px] text-[#64748B]">Target: {card.for_date}</div>
               )}
@@ -116,6 +154,8 @@ export default function AgentPanel({
   const [geminiConsent, setGeminiConsent] = useState(true);
   const [historyQuery, setHistoryQuery] = useState('');
   const [areaQuery, setAreaQuery] = useState('');
+  const [replayDate, setReplayDate] = useState('');
+  const [locationChoice, setLocationChoice] = useState('training-cell');
 
   const selectedResult = results[selected];
   const current = agents[selected];
@@ -128,10 +168,23 @@ export default function AgentPanel({
     setHistoryQuery(chipText);
   };
 
+  const locationOptions = [{ id: 'training-cell', label: 'Training cell (17.385°N, 78.487°E)' }];
+  (riskZones || []).forEach((zone) => {
+    const point = zoneLatLng(zone);
+    if (!point) return;
+    locationOptions.push({ id: zone.id, label: zone.name || zone.id, ...point });
+  });
+
   const buildInputs = () => {
     const inputs = {};
     if (historyQuery.trim()) inputs.officer_query = historyQuery.trim();
     if (areaQuery.trim()) inputs.area_query = areaQuery.trim();
+    if (replayDate) inputs.replay_date = replayDate;
+    const chosen = locationOptions.find((item) => item.id === locationChoice);
+    if (chosen?.lat != null && chosen?.lng != null) {
+      inputs.lat = chosen.lat;
+      inputs.lng = chosen.lng;
+    }
     return inputs;
   };
 
@@ -219,6 +272,34 @@ export default function AgentPanel({
             {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC]">{chip}</button>)}
           </div>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
+            Model location
+            <select
+              value={locationChoice}
+              onChange={(event) => setLocationChoice(event.target.value)}
+              className="vp-input"
+            >
+              {locationOptions.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
+            Replay date
+            <input
+              type="date"
+              value={replayDate}
+              max={istDateString(-1)}
+              onChange={(event) => setReplayDate(event.target.value)}
+              className="vp-input"
+            />
+          </label>
+        </div>
+        <p className="text-[12px] text-[#64748B]">
+          Leave the date empty for the live forecast. A date replays that past day from the Open-Meteo archive, using only earlier days as features, and does not write to live operations. Points more than 40 km from the training cell are not scored.
+        </p>
 
         <div className="flex flex-col gap-2 text-[12px] text-[#475569]">
           <label className="inline-flex items-center gap-2">

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from backend.db import get_rain_forecast_scorecard
@@ -14,12 +16,20 @@ logger = logging.getLogger("vanta.predict_rain")
 
 
 @router.get("/predict/rain")
-async def rain_prediction():
+async def rain_prediction(
+    lat: Optional[float] = Query(None, description="Latitude. Omit both lat and lng to use the Hyderabad training cell."),
+    lng: Optional[float] = Query(None, description="Longitude."),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD. Replay is read-only and uses the archive through the day before."),
+):
     """Return next-day rainfall prediction from the trained ML model.
 
-    Cached for ~1 hour. Returns 503 when the model bundle does not exist.
+    Cached for ~1 hour on the default live call. Returns 503 when the model bundle does not exist.
+    An out-of-range point returns 200 with available false and no amount.
     """
-    result = await predict_live()
+    try:
+        result = await predict_live(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
         return JSONResponse(
             status_code=503,

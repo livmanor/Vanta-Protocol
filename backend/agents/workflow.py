@@ -49,14 +49,19 @@ def _forecasts_from_previous(previous: Dict[str, Any] | None) -> Dict[str, Any] 
 async def _forecasts_for_agent(
     supplied: Dict[str, Any] | None,
     previous: Dict[str, Any] | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    on_date: str | None = None,
 ) -> Dict[str, Any]:
     if supplied is not None:
         return supplied
     reused = _forecasts_from_previous(previous)
-    if reused is not None:
+    if reused is not None and lat is None and lng is None and not on_date:
         return reused
     try:
-        return await collect_model_forecasts()
+        return await collect_model_forecasts(lat=lat, lng=lng, on_date=on_date)
+    except ValueError:
+        raise
     except Exception as exc:
         logger.warning("Trained-model evidence could not be collected: %s", exc)
         from backend.agents.model_evidence import unavailable_forecasts
@@ -431,10 +436,13 @@ class PredictAgent:
         language: str,
         officer_query: str | None = None,
         model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
     ) -> PredictAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
-        forecasts = await _forecasts_for_agent(model_forecasts)
+        forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=on_date)
         context = json.dumps({
             "current_zone_observations": [_predict_zone_context(zone, source_status.get(zone.id, {})) for zone in focus_zones],
             "officer_history_question": officer_query,
@@ -519,6 +527,9 @@ class PrepareAgent:
         registered_unit_availability: Dict[str, Any] | None = None,
         shelter_source_status: Dict[str, Any] | None = None,
         model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
     ) -> PrepareAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
@@ -551,7 +562,9 @@ class PrepareAgent:
                 "registered_unit_availability": registered_unit_availability or {},
                 "officer_incident_or_scenario": officer_query,
                 "previous_predict_agent_structured_output": previous,
-                "trained_model_forecasts": await _forecasts_for_agent(model_forecasts, previous_agent_output),
+                "trained_model_forecasts": await _forecasts_for_agent(
+                    model_forecasts, previous_agent_output, lat, lng, on_date,
+                ),
                 "known_shelters": (known_shelters or [])[:12],
                 "shelter_source_status": shelter_source_status or {"status": "unknown"},
                 "known_road_records": (known_roads or [])[:12],
@@ -595,6 +608,9 @@ class RespondAgent:
         language: str,
         officer_query: str | None = None,
         model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
     ) -> RespondAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
@@ -602,6 +618,7 @@ class RespondAgent:
         operational_context["trained_model_forecasts"] = await _forecasts_for_agent(
             model_forecasts if model_forecasts is not None else operational_context.get("trained_model_forecasts"),
             operational_context.get("previous_predict_agent_structured_output"),
+            lat, lng, on_date,
         )
         operational_context["officer_incident_or_scenario"] = officer_query
         operational_context["risk_zones"] = [_zone_context(zone, {}) for zone in focus_zones]
@@ -769,6 +786,9 @@ async def run_predict_agent(
     officer_query: str | None = None,
     area_query: str | None = None,
     model_forecasts: Dict[str, Any] | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    replay_date: str | None = None,
 ) -> Dict[str, Any]:
     # A caller-supplied range wins. Otherwise read a period from the officer's
     # question. If no period is stated, use the documented rolling seven-day
@@ -813,7 +833,7 @@ async def run_predict_agent(
         recent_rain_impacts["window_basis"] = "default_recent_history"
     elif window_basis == "caller_dates":
         recent_rain_impacts["window_basis"] = "requested_dates"
-    forecasts = await _forecasts_for_agent(model_forecasts)
+    forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=replay_date)
     prediction = await PredictAgent().run(
         zones, source_status, recent_rain_impacts, language, officer_query, model_forecasts=forecasts,
     )
@@ -837,7 +857,7 @@ async def run_predict_agent(
     }
 
 
-async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None) -> Dict[str, Any]:
+async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     zones, source_status, recent_rain_impacts = await _weather_and_history(event_start, event_end, area_query=area_query)
     units, roads, facilities = await asyncio.gather(fetch_units(), fetch_blocked_roads(), get_real_shelters_and_stations())
     suggestions = generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
@@ -853,7 +873,7 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         kind: {state: sum(1 for unit in units if unit.kind == kind and unit.status == state) for state in ("available", "assigned")}
         for kind in ("patrol", "rescue_boat", "ambulance")
     }
-    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output)
+    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
     preparation = await PrepareAgent().run(
         zones, suggestions, source_status, recent_rain_impacts, language, officer_query,
         previous_agent_output, road_records, known_shelters, window, unit_availability,
@@ -949,10 +969,10 @@ async def _contact_counts() -> Dict[str, Any]:
     return {"total": sum(row["count"] for row in rows), "by_group_and_area": [dict(row) for row in rows]}
 
 
-async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, model_forecasts: Dict[str, Any] | None = None) -> Dict[str, Any]:
+async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     zones, source_status, _ = await _weather_and_history(area_query=area_query)
     operational_context = await _collect_respond_context(zones, source_status)
-    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output)
+    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
     operational_context["previous_predict_agent_structured_output"] = (previous_agent_output or {}).get("predict")
     operational_context["previous_prepare_agent_structured_output"] = (previous_agent_output or {}).get("prepare")
     operational_context["trained_model_forecasts"] = forecasts
@@ -968,7 +988,7 @@ async def run_respond_agent(language: str = "en", officer_query: str | None = No
     }
 
 
-async def run_predict_prepare_workflow(language: str = "en") -> Dict[str, Any]:
+async def run_predict_prepare_workflow(language: str = "en", lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     """Run Predict first, then pass its structured result into Prepare."""
     # PrepareAgent needs the weighted map score; PredictAgent must NOT receive it.
     predict_zones, prepare_zones, units, roads, facilities = await asyncio.gather(
@@ -995,7 +1015,7 @@ async def run_predict_prepare_workflow(language: str = "en") -> Dict[str, Any]:
 
     predict_agent = PredictAgent()
     prepare_agent = PrepareAgent()
-    forecasts = await _forecasts_for_agent(None)
+    forecasts = await _forecasts_for_agent(None, lat=lat, lng=lng, on_date=replay_date)
     prediction = await predict_agent.run(
         predict_zones, source_status, recent_rain_impacts, language, model_forecasts=forecasts,
     )

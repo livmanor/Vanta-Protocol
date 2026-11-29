@@ -63,8 +63,8 @@ def _cache_key(hazard: str) -> str:
     return f"ml_hazards_{hazard}_v2"
 
 
-async def _fetch_recent_weather(days: int = 65) -> Optional[pd.DataFrame]:
-    """Daily frame for the same Hyderabad grid cell the hazard models were trained on.
+async def _fetch_recent_weather(days: int = 65, lat: float | None = None, lon: float | None = None) -> Optional[pd.DataFrame]:
+    """Daily frame for a Hyderabad-area point. Defaults to the training cell.
 
     Soil moisture and wet-bulb are computed when the forecast API returns the
     hourly inputs. If a field is missing it stays missing (NaN) so the model's
@@ -72,7 +72,8 @@ async def _fetch_recent_weather(days: int = 65) -> Optional[pd.DataFrame]:
     """
     from backend.ml.data import DAILY, HYDERABAD_LAT, HYDERABAD_LON, _wet_bulb_stull
 
-    lat, lon = float(HYDERABAD_LAT), float(HYDERABAD_LON)
+    lat = float(HYDERABAD_LAT if lat is None else lat)
+    lon = float(HYDERABAD_LON if lon is None else lon)
     hourly_fields = [
         "temperature_2m", "relative_humidity_2m", "dew_point_2m",
         "pressure_msl", "cloud_cover", "soil_moisture_0_to_7cm",
@@ -172,8 +173,10 @@ def _forecast_issue_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 # ── heavy rain ────────────────────────────────────────────────────────────────
 
-async def predict_heavy_rain() -> Optional[dict]:
+async def predict_heavy_rain(lat: float | None = None, lng: float | None = None, on_date: str | None = None) -> Optional[dict]:
     """Next-day heavy-rain probability (>= 15.6 mm IMD moderate-or-heavier)."""
+    if lat is not None or lng is not None or (on_date and str(on_date).strip()):
+        return await _predict_heavy_rain_requested(lat, lng, on_date)
     from backend.cache import global_cache
     cache_key = _cache_key("heavy_rain")
     cached = global_cache.get(cache_key)
@@ -277,12 +280,14 @@ def _training_normals(bundle) -> Optional[pd.Series]:
     return pd.Series({int(k): float(v) for k, v in raw.items()})
 
 
-async def predict_heatwave() -> Optional[dict]:
+async def predict_heatwave(lat: float | None = None, lng: float | None = None, on_date: str | None = None) -> Optional[dict]:
     """Next-day heat stress. ML when a gated bundle exists, otherwise the IMD screen.
 
     Returns None only when the weather fetch fails. A missing model is a 200
     with method=rule_based, not a 503.
     """
+    if lat is not None or lng is not None or (on_date and str(on_date).strip()):
+        return await _predict_heat_requested(lat, lng, on_date)
     from backend.cache import global_cache
     cache_key = _cache_key("heatwave")
     cached = global_cache.get(cache_key)
@@ -438,14 +443,7 @@ async def predict_cyclone(wind_kt: Optional[float] = None,
     }
 
     if wind_kt is None:
-        return {
-            **meta,
-            "active_system": False,
-            "p_event": None,
-            "alert": False,
-            "confidence": None,
-            "note": "No active system provided. Pass wind_kt, lat, and lon to score a live fix. Model covers North Indian Ocean systems below 34 kt.",
-        }
+        return await _cyclone_from_active_feed(meta)
 
     missing = [name for name, value in (("lat", lat), ("lon", lon)) if value is None]
     if missing:
@@ -545,3 +543,242 @@ async def predict_cyclone(wind_kt: Optional[float] = None,
             + dist_note
         ),
     }
+
+
+def _location_or_refusal(lat, lng, on_date):
+    from backend.services.forecast_request import resolve_location, resolve_replay_date
+    location = resolve_location(lat, lng)
+    target = resolve_replay_date(on_date)
+    return location, target
+
+
+async def _predict_heavy_rain_requested(lat, lng, on_date) -> Optional[dict]:
+    from backend.services.ml_archive import fetch_archive_frame, hazard_columns
+    from backend.services.ml_replay import score_heavy_replay
+
+    bundle = _load("heavy_rain")
+    if bundle is None:
+        return None
+    location, target = _location_or_refusal(lat, lng, on_date)
+    if not location["accepted"]:
+        return {
+            "hazard": "heavy_rain", "available": False, "trained": True, "p_event": None,
+            "alert": None, "location": location, "location_scope": location["scope"],
+            "mode": "replay" if target else "live", "read_only": target is not None,
+            "note": location["note"], "reason": location["note"],
+        }
+    if target is None:
+        df = await _fetch_recent_weather(days=65, lat=location["lat"], lon=location["lng"])
+        if df is None or len(df) < 62:
+            return None
+        result = await _score_heavy_frame(df, bundle, source="Open-Meteo Forecast API (live, officer point)")
+        if result is None:
+            return None
+        result["location"] = location
+        result["location_scope"] = location["scope"]
+        result["confidence"] = location["confidence"]
+        result["mode"] = "live"
+        result["read_only"] = False
+        if location["scope"] == "extrapolated":
+            result["note"] = location["note"] + " " + result.get("note", "")
+        return result
+    frame = await fetch_archive_frame(location["lat"], location["lng"], target, history_days=80)
+    if frame is None:
+        return {
+            "hazard": "heavy_rain", "available": False, "trained": True, "p_event": None,
+            "mode": "replay", "read_only": True, "for_date": target.isoformat(),
+            "location": location, "reason": "Open-Meteo archive did not return a daily table for this replay.",
+        }
+    return score_heavy_replay(hazard_columns(frame), target, location, bundle)
+
+
+async def _score_heavy_frame(df: pd.DataFrame, bundle, source: str) -> Optional[dict]:
+    from backend.ml.hazards import build_rain_dataset
+    aux = bundle.aux or {}
+    heavy_mm = aux.get("heavy_mm", 15.6)
+    lead = int(aux.get("lead", 1))
+    hist = _forecast_issue_frame(df)
+    try:
+        ds = build_rain_dataset(hist, lead=lead, heavy_mm=heavy_mm, source=source, for_inference=True)
+    except Exception as exc:
+        logger.warning("Rain feature engineering failed: %s", exc)
+        return None
+    if ds.X.empty:
+        return None
+    p, alert = _infer(bundle, ds.X.iloc[[-1]])
+    for_date = pd.Timestamp(ds.issue_dates[-1]) + pd.Timedelta(days=lead)
+    return {
+        "hazard": "heavy_rain",
+        "available": True,
+        "for_date": str(for_date.date()),
+        "p_event": round(p, 4),
+        "alert": alert,
+        "threshold": round(bundle.threshold, 4),
+        "heavy_mm_threshold": heavy_mm,
+        "grid_lat": df.attrs.get("grid_lat"),
+        "grid_lon": df.attrs.get("grid_lon"),
+        "model": bundle.meta.get("selected_model"),
+        "trained_at": bundle.meta.get("trained_at"),
+        "gate_passed": bundle.meta.get("gate_passed"),
+        "test_roc_auc": bundle.meta.get("test_metrics", {}).get("roc_auc"),
+        "test_pr_auc": bundle.meta.get("test_metrics", {}).get("pr_auc"),
+        "note": "Predicts tomorrow's rainfall >= 15.6 mm (IMD moderate-or-heavier). Does NOT predict urban flooding.",
+    }
+
+
+async def _predict_heat_requested(lat, lng, on_date) -> Optional[dict]:
+    from backend.services.ml_archive import fetch_archive_frame, hazard_columns
+    from backend.services.ml_replay import score_heat_replay
+
+    location, target = _location_or_refusal(lat, lng, on_date)
+    bundle = _load("heatwave")
+    if not location["accepted"]:
+        return {
+            "hazard": "heatwave", "available": False, "trained": bundle is not None, "method": None,
+            "p_event": None, "location": location, "location_scope": location["scope"],
+            "mode": "replay" if target else "live", "read_only": target is not None,
+            "note": location["note"], "reason": location["note"],
+        }
+    if target is None:
+        df = await _fetch_recent_weather(days=65, lat=location["lat"], lon=location["lng"])
+        if df is None or len(df) < 2:
+            return None
+        if bundle is None:
+            screen = _imd_plains_screen(df)
+            return {
+                "hazard": "heatwave", "method": "rule_based", "trained": False,
+                "available": screen.get("available"), "p_event": None, "alert": screen.get("alert"),
+                "imd_plains_screen": screen, "location": location, "mode": "live",
+                "note": screen.get("note"),
+            }
+        return await _heat_from_frame(df, bundle, location, mode="live")
+    if bundle is None:
+        return {
+            "hazard": "heatwave", "available": False, "trained": False, "method": None,
+            "p_event": None, "mode": "replay", "read_only": True,
+            "location": location, "reason": "No heat model is loaded, so the replay was not scored.",
+        }
+    frame = await fetch_archive_frame(location["lat"], location["lng"], target, history_days=80)
+    if frame is None:
+        return {
+            "hazard": "heatwave", "available": False, "trained": True, "method": "ml",
+            "p_event": None, "mode": "replay", "read_only": True, "for_date": target.isoformat(),
+            "location": location, "reason": "Open-Meteo archive did not return a daily table for this replay.",
+        }
+    return score_heat_replay(hazard_columns(frame), target, location, bundle)
+
+
+async def _heat_from_frame(df: pd.DataFrame, bundle, location: dict, mode: str) -> Optional[dict]:
+    """Live heat score at an officer-selected point. Replay uses score_heat_replay."""
+    from backend.ml.hazards import build_heat_dataset
+    screen = _imd_plains_screen(df)
+    aux = bundle.aux or {}
+    normals = _training_normals(bundle)
+    if normals is None or len(df) < 62:
+        return {
+            "hazard": "heatwave", "method": "rule_based", "trained": False, "available": screen.get("available"),
+            "for_date": screen.get("for_date"), "p_event": None, "alert": screen.get("alert"),
+            "imd_plains_screen": screen, "location": location, "location_scope": location.get("scope"),
+            "mode": mode, "note": "Heat ML score withheld at this point. " + screen.get("note", ""),
+        }
+    lead = int(aux.get("lead", 1))
+    hist = _forecast_issue_frame(df)
+    try:
+        ds = build_heat_dataset(
+            hist, normals, lead=lead, tmax_thr=aux.get("tmax_thr", 35.0), depart=aux.get("depart", 3.0),
+            abs_thr=aux.get("abs_thr", 45.0), source="Open-Meteo Forecast API (live, officer point)",
+            for_inference=True,
+        )
+    except Exception as exc:
+        logger.warning("Heat feature engineering failed: %s", exc)
+        return None
+    if ds.X.empty:
+        return None
+    p, alert = _infer(bundle, ds.X.iloc[[-1]])
+    for_date = pd.Timestamp(ds.issue_dates[-1]) + pd.Timedelta(days=lead)
+    return {
+        "hazard": "heatwave", "method": "ml", "trained": True, "available": True,
+        "definition": aux.get("definition", "era5_heat_stress"),
+        "for_date": str(for_date.date()), "p_event": round(p, 4), "alert": alert,
+        "threshold": round(bundle.threshold, 4),
+        "imd_plains_screen": screen, "location": location, "location_scope": location.get("scope"),
+        "confidence": "low" if location.get("scope") == "extrapolated" else "limited",
+        "mode": mode, "model": bundle.meta.get("selected_model"),
+        "test_roc_auc": bundle.meta.get("test_metrics", {}).get("roc_auc"),
+        "test_pr_auc": bundle.meta.get("test_metrics", {}).get("pr_auc"),
+        "note": location.get("note", "") + " ERA5 heat-stress score, not an IMD heat-wave declaration.",
+    }
+
+
+async def _cyclone_from_active_feed(meta: dict) -> dict:
+    from backend.data_sources.ibtracs_active import choose_scorable_system, load_active_snapshot
+
+    snapshot = await load_active_snapshot()
+    systems = snapshot.get("systems") or []
+    base = {
+        **meta,
+        "source_name": snapshot.get("name"),
+        "source_endpoint": snapshot.get("endpoint"),
+        "source_status": snapshot.get("status"),
+        "source_fetched_at": snapshot.get("fetched_at"),
+        "source_error": snapshot.get("error"),
+        "active_systems": [
+            {
+                "sid": item.get("sid"), "name": item.get("name"), "time": item.get("time"),
+                "lat": item.get("lat"), "lon": item.get("lon"), "wind_kt": item.get("wind_kt"),
+                "wind_source": item.get("wind_source"), "pres_hpa": item.get("pres_hpa"),
+            }
+            for item in systems
+        ],
+    }
+    if snapshot.get("status") == "failed":
+        return {
+            **base,
+            "active_system": False,
+            "p_event": None,
+            "alert": False,
+            "confidence": None,
+            "note": "IBTrACS ACTIVE feed is unreachable. No cyclone position was invented.",
+        }
+    chosen = choose_scorable_system(systems)
+    if chosen is None:
+        if systems:
+            newest = max(systems, key=lambda item: item.get("time") or "")
+            reason = (
+                f"{newest.get('name')} is the latest North Indian Ocean fix in IBTrACS ACTIVE "
+                f"({newest.get('time')}). "
+            )
+            if newest.get("wind_kt") is None:
+                reason += "That fix has no WMO or IMD wind, so the model was not scored."
+            elif float(newest["wind_kt"]) >= 34:
+                reason += (
+                    f"It is already at {newest['wind_kt']} kt. The model only scores systems still below 34 kt."
+                )
+            else:
+                reason += "It has no usable latitude and longitude, so it was not scored."
+        else:
+            reason = (
+                "IBTrACS ACTIVE has no North Indian Ocean system. "
+                "The file lists storms from the last 7 days and is updated about three times a week. "
+                "A position was not invented."
+            )
+            if snapshot.get("status") == "stale":
+                reason = "The latest IBTrACS ACTIVE fetch failed. " + reason
+        return {**base, "active_system": bool(systems), "p_event": None, "alert": False, "confidence": None, "note": reason}
+
+    scored = await predict_cyclone(
+        wind_kt=chosen["wind_kt"], lat=chosen["lat"], lon=chosen["lon"],
+        pres_hpa=chosen.get("pres_hpa"), dist2land_km=chosen.get("dist2land_km"),
+        d_wind_6h=chosen.get("d_wind_6h"), d_wind_12h=chosen.get("d_wind_12h"),
+        d_wind_24h=chosen.get("d_wind_24h"), d_pres_24h=chosen.get("d_pres_24h"),
+        age_h=chosen.get("age_h"), speed_kmh=chosen.get("speed_kmh"),
+        heading_deg=chosen.get("heading_deg"), month=chosen.get("month"),
+    )
+    if scored is None:
+        return {**base, "active_system": True, "p_event": None, "note": "Cyclone model output is unavailable."}
+    scored.update(base)
+    scored["scored_sid"] = chosen["sid"]
+    scored["fix_time"] = chosen["time"]
+    scored["wind_source"] = chosen.get("wind_source")
+    scored["active_system"] = True
+    return scored
