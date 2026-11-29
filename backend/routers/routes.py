@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 from backend.models import EvacuationRoute, BlockedRoad, BlockedRoadCreate
-from backend.services.routing import find_evacuation_route
+from backend.services.routing import lookup_evacuation
 from backend.db import fetch_blocked_roads, insert_blocked_road
 
 router = APIRouter(prefix="/api", tags=["Preparedness & Routing"])
@@ -20,15 +20,18 @@ async def generate_evacuation_route(req: EvacuationRequest):
     """Calculates evacuation route from risk zone to closest safe shelter via OSRM,
     accounting for officer-reported road diversions.
     """
-    route = await find_evacuation_route(
+    result = await lookup_evacuation(
         start_lat=req.lat,
         start_lng=req.lng,
         zone_id=req.zone_id,
-        zone_name=req.zone_name
+        zone_name=req.zone_name,
     )
-    if not route:
-        raise HTTPException(status_code=404, detail="No verified destination found. OpenStreetMap did not return a shelter, community centre, or hospital inside Hyderabad.")
-    return route
+    status = result.get("status")
+    if status == "no_destination":
+        raise HTTPException(status_code=404, detail=result.get("message") or "No verified destination found. OpenStreetMap did not return a shelter, community centre, or hospital inside Hyderabad.")
+    if status != "road_network" or result.get("route") is None:
+        raise HTTPException(status_code=503, detail=result.get("message") or "Road-network routing is unavailable. No route was invented.")
+    return result["route"]
 
 @router.get("/blocked-roads", response_model=List[BlockedRoad])
 async def get_blocked_roads():

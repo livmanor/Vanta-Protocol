@@ -24,8 +24,16 @@ class Settings(BaseSettings):
     OPEN_ELEVATION_URL: str = "https://api.open-elevation.com/api/v1/lookup"
     OVERPASS_API_URL: str = "https://overpass-api.de/api/interpreter"
     OSRM_ROUTE_URL: str = "https://router.project-osrm.org/route/v1/driving"
+    # Public demo router. No key, no SLA, and no exclude= support. Cached so polls do not hammer it.
+    OSRM_TIMEOUT_SECONDS: float = 6.0
+    OSRM_CACHE_TTL: int = 600
+    # How many top-risk hotspots Prepare asks the router about in one run.
+    PREPARE_ROUTE_LIMIT: int = 4
     # A route this close to an officer-reported closure is treated as crossing it.
     BLOCKED_ROAD_BUFFER_M: float = 30
+    # A driving line this close to another active waterlogging point is treated as entering it.
+    # The origin hotspot is not one of these points: the corridor starts there.
+    HOTSPOT_ROUTE_BUFFER_M: float = 80
     # IMD heatwave screen for plains. Used only as a separate heat heuristic.
     HEAT_PLAIN_THRESHOLD_C: float = 40
     HEAT_SEVERE_APPARENT_THRESHOLD_C: float = 45

@@ -15,6 +15,7 @@ from backend.agents.schemas import HistoryQueryIntent, PredictAgentOutput, Prepa
 from backend.config import settings
 from backend.models import PrepositionSuggestion, RiskExplanation, RiskZone
 from backend.services.prepositioning import generate_prepositioning_suggestions
+from backend.services.routing import plan_hotspot_evacuations
 from backend.services.grid import emerging_hotspot_zones
 from backend.services.risk_engine import compute_real_risk_zones
 from backend.db import fetch_units, fetch_incidents, fetch_blocked_roads
@@ -515,6 +516,7 @@ class PrepareAgent:
         operations_window: Dict[str, str] | None = None,
         registered_unit_availability: Dict[str, Any] | None = None,
         shelter_source_status: Dict[str, Any] | None = None,
+        evacuation_routes: List[Dict[str, Any]] | None = None,
         model_forecasts: Dict[str, Any] | None = None,
         lat: float | None = None,
         lng: float | None = None,
@@ -531,6 +533,7 @@ class PrepareAgent:
                 "risk_level": item.risk_level,
                 "estimated_distance_km": item.distance_km,
                 "estimated_eta_minutes": item.eta_minutes,
+                "eta_basis": item.eta_basis,
             }
             for item in suggestions
             if item.target_zone_id in allowed_ids or not item.target_zone_id
@@ -557,6 +560,17 @@ class PrepareAgent:
                 "known_shelters": (known_shelters or [])[:12],
                 "shelter_source_status": shelter_source_status or {"status": "unknown"},
                 "known_road_records": (known_roads or [])[:12],
+                "evacuation_routes": [
+                    {key: value for key, value in item.items() if key != "geometry"}
+                    for item in (evacuation_routes or [])
+                ],
+                "evacuation_route_note": (
+                    "evacuation_routes are road-network results already calculated. "
+                    "status road_network is a real OSRM driving line. "
+                    "Any other status means routing is unavailable or no destination was found. "
+                    "Do not invent a route, distance, duration, or destination. "
+                    "An eta_basis of straight-line estimate is not a driven travel time."
+                ),
                 "operations_calendar_validity_window": operations_window,
                 "focus_selection": {
                     "supplied_zone_count": len(zones),
@@ -572,7 +586,7 @@ class PrepareAgent:
                 "routes, shelters, ETAs, measurements, or assignments. Do not change the existing "
                 "recommendations. If none are supplied, say that no unit positioning recommendation "
                   "can be made from registered available units. Still provide general evidence-based readiness actions even when no units are registered. "
-                "For the calendar, use only the supplied Predict output, explicit known shelters, road records and unit availability. Never invent shelters, roads, diversion points, units, destinations, assignments or routes. For traffic events, details must include road names, diversion points and time window; for evacuation events include area, destination shelter, route and time window. If any value is absent, use 'Not available' for that value. Use the provided validity window. Keep the calendar to at most 4 events. "
+                "For the calendar, use only the supplied Predict output, evacuation_routes, explicit known shelters, road records and unit availability. Never invent shelters, roads, diversion points, units, destinations, assignments or routes. For traffic events, details must include road names, diversion points and time window. For an evacuation event, cite the matching evacuation_routes record: area, destination, distance, duration, source and fetched_at. If that record's status is not road_network, quote its message and do not fill in a route. If a field is absent from the supplied record, use 'Not available' for that field. Do not describe a straight-line estimate as a driven travel time. Use the provided validity window. Keep the calendar to at most 4 events. "
                 "Use the officer's scenario as the operational focus, but do not treat unverified statements as confirmed facts. "
                 f"Write all user-facing analysis in {'Hindi' if language == 'hi' else 'Telugu' if language == 'te' else 'English'}. "
                 "Provide short readiness notes only for supplied focus zone IDs (Major-preferred subset); never issue a dispatch order. Use only exact supplied zone IDs."
@@ -849,7 +863,8 @@ async def run_predict_agent(
 async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     zones, source_status, recent_rain_impacts = await _weather_and_history(event_start, event_end, area_query=area_query)
     units, roads, facilities = await asyncio.gather(fetch_units(), fetch_blocked_roads(), get_real_shelters_and_stations())
-    suggestions = generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
+    suggestions = await generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
+    evacuation_routes = await plan_hotspot_evacuations(zones, facilities, roads)
     now = datetime.now(timezone.utc)
     window = {"valid_from": now.isoformat(), "valid_until": (now + timedelta(hours=72)).isoformat()}
     road_records = [{"name": road.name, "reason": road.reason, "timestamp": road.timestamp} for road in roads]
@@ -867,12 +882,13 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         zones, suggestions, source_status, recent_rain_impacts, language, officer_query,
         previous_agent_output, road_records, known_shelters, window, unit_availability,
         {key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
+        evacuation_routes=evacuation_routes,
         model_forecasts=forecasts,
     )
     calendar = preparation.operations_calendar
     calendar.valid_from = now
     calendar.valid_until = now + timedelta(hours=72)
-    calendar.events = [event for event in calendar.events if event.start < event.end and calendar.valid_from <= event.start <= event.valid_until <= calendar.valid_until]
+    calendar.events = [event for event in calendar.events if event.start < event.end and now <= event.start <= event.end <= calendar.valid_until]
     for event in calendar.events:
         event.status = "planned"
         event.assigned_unit = None
@@ -894,6 +910,7 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         "recent_rain_impacts": recent_rain_impacts, "model_forecasts": forecasts, "prepare": preparation.model_dump(mode="json"),
         "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],
+        "evacuation_routes": evacuation_routes,
     }
 
 
@@ -987,7 +1004,8 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         fetch_blocked_roads(),
         get_real_shelters_and_stations(),
     )
-    suggestions = generate_prepositioning_suggestions(units, prepare_zones)
+    suggestions = await generate_prepositioning_suggestions(units, prepare_zones)
+    evacuation_routes = await plan_hotspot_evacuations(prepare_zones, facilities, roads)
     source_status = _source_status_from_zones(predict_zones)
     recent_rain_impacts = await _collect_recent_rain_impacts(predict_zones)
     known_shelters = [
@@ -1017,6 +1035,7 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         known_shelters=known_shelters, operations_window=window,
         registered_unit_availability=unit_availability,
         shelter_source_status={key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
+        evacuation_routes=evacuation_routes,
     )
     calendar = preparation.operations_calendar
     calendar.valid_from = now
@@ -1044,4 +1063,5 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         "prepare": preparation.model_dump(mode="json"),
         "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],
+        "evacuation_routes": evacuation_routes,
     }

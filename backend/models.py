@@ -250,11 +250,20 @@ class EvacuationRoute(BaseModel):
     shelter_lng: float
     distance_meters: float
     duration_seconds: float
-    geometry: Dict[str, Any]  # GeoJSON LineString from OSRM
+    geometry: Dict[str, Any]  # GeoJSON LineString from OSRM. Never a made-up straight line.
     why_this: str
     computed_at: str
     # Empty when the chosen corridor stays clear of officer-reported closures.
     blocked_road_conflicts: List[str] = Field(default_factory=list)
+    source: str = "OSRM (https://router.project-osrm.org/route/v1/driving)"
+    fetched_at: Optional[str] = None
+    freshness: Literal["live", "cached", "stale"] = "live"
+    routing_status: Literal["road_network"] = "road_network"
+    hazards_avoided: List[str] = Field(default_factory=list)
+    hazards_unavoidable: List[str] = Field(default_factory=list)
+    shelter_source: Optional[str] = None
+    shelter_fetched_at: Optional[str] = None
+    destination_type: Optional[str] = None
 
 class PrepositionSuggestion(BaseModel):
     id: str
@@ -270,6 +279,9 @@ class PrepositionSuggestion(BaseModel):
     risk_level: int
     distance_km: float
     eta_minutes: float
+    # "OSRM road network" when the demo router answered. Otherwise "straight-line estimate".
+    eta_basis: str = "straight-line estimate"
+    eta_fetched_at: Optional[str] = None
     why_this: str
     status: Literal["recommended", "approved", "rejected"] = "recommended"
 

@@ -36,6 +36,7 @@ export default function Map({
   citizenReports = [],
   selectedCitizenReport = null,
   onSelectCitizenReport = () => {},
+  plannedRoutes = [],
 }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -751,7 +752,7 @@ useEffect(() => {
     layersRef.current.shelter = null;
   }
 
-  if (!activeRoute) return;
+  if (!activeRoute?.geometry) return;
 
   // Draw route LineString with vivid Indigo corridor
   const routeLayer = L.geoJSON({
@@ -802,6 +803,46 @@ useEffect(() => {
     // ignore
   }
 }, [activeRoute]);
+
+// Prepare corridors that are not the corridor currently open in the panel.
+useEffect(() => {
+  const map = mapInstanceRef.current;
+  if (!map) return;
+  if (layersRef.current.plannedRoutes) {
+    map.removeLayer(layersRef.current.plannedRoutes);
+    layersRef.current.plannedRoutes = null;
+  }
+  const extras = (plannedRoutes || []).filter(
+    (item) => item?.geometry && item.zone_id !== activeRoute?.zone_id,
+  );
+  if (!extras.length) return;
+  const group = L.layerGroup();
+  extras.forEach((item) => {
+    const line = L.geoJSON(
+      { type: 'Feature', geometry: item.geometry },
+      { style: { color: '#7c3aed', weight: 4, opacity: 0.8, lineCap: 'round', lineJoin: 'round' } },
+    );
+    const km = Number(item.distance_meters);
+    const mins = Number(item.duration_seconds);
+    line.bindTooltip(
+      `${item.zone_name || 'Hotspot'} → ${item.shelter_name || 'shelter'}`
+      + (Number.isFinite(km) ? ` · ${(km / 1000).toFixed(1)} km` : '')
+      + (Number.isFinite(mins) ? ` · ${(mins / 60).toFixed(0)} min` : ''),
+    );
+    group.addLayer(line);
+    if (item.shelter_lat != null && item.shelter_lng != null) {
+      group.addLayer(L.circleMarker([item.shelter_lat, item.shelter_lng], {
+        radius: 6,
+        color: '#6d28d9',
+        weight: 2,
+        fillColor: '#ffffff',
+        fillOpacity: 1,
+      }).bindTooltip(item.shelter_name || 'Shelter'));
+    }
+  });
+  group.addTo(map);
+  layersRef.current.plannedRoutes = group;
+}, [plannedRoutes, activeRoute]);
 
 // Update Registered Units Pins
 useEffect(() => {
