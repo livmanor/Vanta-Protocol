@@ -46,7 +46,8 @@ def _finish(x, valid, y_series, d, lead, name, label_def, source, persistence, a
 
 
 # ----------------------------------------------------------------------------- heavy rain
-def build_rain_dataset(daily: pd.DataFrame, lead=1, heavy_mm=RAIN_MM_DEFAULT, source="Open-Meteo ERA5", synthetic=False) -> Dataset:
+def build_rain_dataset(daily: pd.DataFrame, lead=1, heavy_mm=RAIN_MM_DEFAULT, source="Open-Meteo ERA5", synthetic=False,
+                       for_inference: bool = False) -> Dataset:
     d = daily.asfreq("D"); p = d["precip"]; x = pd.DataFrame(index=d.index)
     x["rain_0d"], x["rain_1d"], x["rain_2d"] = p, p.shift(1), p.shift(2)
     for k in (3, 7, 14, 30, 60):
@@ -64,7 +65,9 @@ def build_rain_dataset(daily: pd.DataFrame, lead=1, heavy_mm=RAIN_MM_DEFAULT, so
     x["rh_chg_1d"] = x["rh_mean"].diff(1)
     _wind_dir(x, d); _calendar(x, d.index)
     fut = p.shift(-lead); y = (fut >= heavy_mm)
-    valid = fut.notna() & x["rain_60d"].notna()
+    # Training drops days whose next-day label is still unknown. Live scoring must
+    # keep the latest feature-complete day: the label is not available yet.
+    valid = x["rain_60d"].notna() if for_inference else (fut.notna() & x["rain_60d"].notna())
     ld = (f"Event = rainfall on day t+{lead} >= {heavy_mm} mm (24h, IST day). Forecast issued at end of day t using data up to t only. "
           f"{'IMD moderate-or-heavier' if heavy_mm < 64.5 else 'IMD heavy-rain'} threshold. Does NOT predict flooding.")
     return _finish(x, valid, y, d, lead, "heavy_rain", ld, source, x["rain_0d"].fillna(0).values, {"lead": lead, "heavy_mm": heavy_mm}, synthetic)
@@ -82,7 +85,7 @@ def doy_normals(tmax: pd.Series, years, smooth=15) -> pd.Series:
 
 
 def build_heat_dataset(daily: pd.DataFrame, normals: pd.Series, lead=1, tmax_thr=HEAT_TMAX, depart=HEAT_DEPART,
-                       abs_thr=HEAT_ABS, source="Open-Meteo ERA5", synthetic=False) -> Dataset:
+                       abs_thr=HEAT_ABS, source="Open-Meteo ERA5", synthetic=False, for_inference: bool = False) -> Dataset:
     d = daily.asfreq("D"); tmax = d["tmax"]; x = pd.DataFrame(index=d.index)
     nrm0 = pd.Series(normals.reindex(np.minimum(d.index.dayofyear.values, 366)).values, index=d.index)
     tgt = d.index + pd.Timedelta(days=lead)
@@ -107,7 +110,8 @@ def build_heat_dataset(daily: pd.DataFrame, normals: pd.Series, lead=1, tmax_thr
     _wind_dir(x, d); _calendar(x, d.index)
     fut = tmax.shift(-lead)
     y = ((fut >= tmax_thr) & (fut - nrm_t >= depart)) | (fut >= abs_thr)
-    valid = fut.notna() & x["rain_60d"].notna()
+    features_ready = x["rain_60d"].notna()
+    valid = features_ready if for_inference else (fut.notna() & features_ready)
     ld = (f"Event = heat-wave DAY on t+{lead}: Tmax >= {tmax_thr} C AND >= {depart} C above the day-of-year normal (normal computed from "
           f"training years only), or Tmax >= {abs_thr} C (IMD plains criteria, day-level; IMD additionally needs 2 consecutive days to declare). "
           "Tmax is the ERA5 grid-cell value, which can run cooler than a station thermometer.")
