@@ -4,7 +4,7 @@ import httpx
 from datetime import datetime, timezone
 from fastapi import APIRouter
 from typing import List
-from backend.models import DataSourceStatus
+from backend.models import DataSourceStatus, FeedStatusReport
 from backend.config import settings
 from backend.cache import global_cache
 from backend.data_sources.osm import OVERPASS_MIRRORS, OVERPASS_HEADERS
@@ -113,6 +113,32 @@ async def _htp_status() -> DataSourceStatus:
     )
 
 
+async def _firms_status() -> DataSourceStatus:
+    """NASA FIRMS. No MAP_KEY is missing, not a live feed and not a fabricated detection."""
+    from backend.services.feed_ingest import firms_credential_status
+    from backend.services.hazards.tier_a.wildfire import _get_firms_map_key
+
+    endpoint = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/"
+    if firms_credential_status() == "missing":
+        return DataSourceStatus(
+            name="NASA FIRMS",
+            endpoint=endpoint,
+            status="missing",
+            error_message="Missing MAP_KEY. Live thermal detections are not available.",
+        )
+    key = _get_firms_map_key() or ""
+    url = (
+        f"{endpoint}{key}/VIIRS_SNPP_NRT/"
+        f"{settings.GRID_LON_MIN:.3f},{settings.GRID_LAT_MIN:.3f},"
+        f"{settings.GRID_LON_MAX:.3f},{settings.GRID_LAT_MAX:.3f}/1"
+    )
+    probed = await _probe("NASA FIRMS", url, timeout=8.0)
+    probed.endpoint = endpoint
+    if probed.error_message and key:
+        probed.error_message = probed.error_message.replace(key, "MAP_KEY")
+    return probed
+
+
 async def _collect_source_statuses() -> List[DataSourceStatus]:
     """Probe independent feeds together. A cached weather or elevation call is not probed again."""
     cached_weather = global_cache.get(
@@ -154,7 +180,7 @@ async def _collect_source_statuses() -> List[DataSourceStatus]:
     results = await asyncio.gather(
         weather_status(), flood_status(), elevation_status(), _osm_status(),
         _probe("OSRM Routing Engine", osrm_probe_url, timeout=8.0), _cap_status(), _htp_status(),
-        ibtracs_status(),
+        ibtracs_status(), _firms_status(),
         return_exceptions=True,
     )
     statuses: List[DataSourceStatus] = []
@@ -162,6 +188,13 @@ async def _collect_source_statuses() -> List[DataSourceStatus]:
         if isinstance(item, DataSourceStatus):
             statuses.append(item)
     return statuses
+
+
+@router.get("/feed-status", response_model=FeedStatusReport)
+async def get_feed_status():
+    """Briefing header status. Reads memory and the credential check only; it does not download feeds."""
+    from backend.services.feed_ingest import build_feed_status
+    return build_feed_status()
 
 
 @router.get("/sources", response_model=List[DataSourceStatus])

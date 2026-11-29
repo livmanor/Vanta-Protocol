@@ -93,6 +93,18 @@ async def init_db():
             zone_filter TEXT,
             points_json TEXT NOT NULL
         )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS feed_snapshot (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            fetched_at TEXT NOT NULL,
+            hotspot_count INTEGER NOT NULL,
+            phase TEXT NOT NULL,
+            zones_json TEXT NOT NULL
+        )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS ibtracs_snapshot (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            fetched_at TEXT,
+            payload_json TEXT NOT NULL
+        )""")
         await db.execute("""CREATE TABLE IF NOT EXISTS rain_forecast_log (
             for_date TEXT PRIMARY KEY,
             created_at TEXT NOT NULL,
@@ -156,6 +168,90 @@ async def load_htp_snapshot() -> dict | None:
         "zone_filter": row["zone_filter"],
         "points": points,
     }
+
+
+async def save_feed_snapshot(zones: list, fetched_at: str, phase: str) -> None:
+    """Replace the single scored-hotspot snapshot. Empty input is not stored."""
+    if not zones:
+        return
+    payload = json.dumps(zones, ensure_ascii=False)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO feed_snapshot (id, fetched_at, hotspot_count, phase, zones_json)
+            VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                fetched_at = excluded.fetched_at,
+                hotspot_count = excluded.hotspot_count,
+                phase = excluded.phase,
+                zones_json = excluded.zones_json
+            """,
+            (fetched_at, len(zones), phase, payload),
+        )
+        await db.commit()
+
+
+async def load_feed_snapshot() -> dict | None:
+    """Latest scored hotspot snapshot, or None when this database has never stored one."""
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT fetched_at, hotspot_count, phase, zones_json FROM feed_snapshot WHERE id = 1"
+            ) as cursor:
+                row = await cursor.fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    try:
+        zones = json.loads(row["zones_json"] or "[]")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(zones, list) or not zones:
+        return None
+    return {
+        "fetched_at": row["fetched_at"],
+        "hotspot_count": row["hotspot_count"],
+        "phase": row["phase"],
+        "zones": zones,
+    }
+
+
+async def save_ibtracs_snapshot(payload: dict) -> None:
+    """Persist the last successful IBTrACS ACTIVE parse."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO ibtracs_snapshot (id, fetched_at, payload_json)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                fetched_at = excluded.fetched_at,
+                payload_json = excluded.payload_json
+            """,
+            (payload.get("fetched_at"), json.dumps(payload, ensure_ascii=False)),
+        )
+        await db.commit()
+
+
+async def load_ibtracs_snapshot() -> dict | None:
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                "SELECT payload_json FROM ibtracs_snapshot WHERE id = 1"
+            ) as cursor:
+                row = await cursor.fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload_json"] or "{}")
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) and payload else None
+
 
 # --- Incidents CRUD ---
 async def fetch_incidents():

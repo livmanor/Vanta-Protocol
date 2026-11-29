@@ -37,6 +37,7 @@ export default function PrepositionPanel({ suggestions, onApprove, onRegisterUni
                 <span className="font-medium text-[#0F172A]">{s.unit_id}</span>
                 <span className="vp-mono text-[12px] text-[#64748B]">
                   ETA: <strong className="text-[#0F172A] font-medium">{s.eta_minutes} min</strong> ({s.distance_km} km)
+                  <span className="block text-[11px] text-[#64748B]">{s.eta_basis || 'straight-line estimate'}</span>
                 </span>
               </div>
 

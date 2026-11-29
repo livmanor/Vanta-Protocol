@@ -87,6 +87,12 @@ export async function fetchDataSources() {
   return res.json();
 }
 
+export async function fetchFeedStatus() {
+  const res = await apiFetch('/feed-status');
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch feed status`);
+  return res.json();
+}
+
 export async function fetchCapAlerts(refresh = false) {
   const res = await apiFetch(`/alerts${refresh ? '?refresh=true' : ''}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch CAP alerts`);

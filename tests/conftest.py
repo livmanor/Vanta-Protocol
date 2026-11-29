@@ -1,7 +1,11 @@
 """Officer auth stays on during tests unless a test sets AUTH_DEV_BYPASS."""
 
 import asyncio
+import os
 from datetime import datetime, timezone
+
+# Lifespan must not download live feeds while the suite imports TestClient.
+os.environ.setdefault("VANTA_DISABLE_EAGER_INGEST", "1")
 
 import aiosqlite
 import pytest

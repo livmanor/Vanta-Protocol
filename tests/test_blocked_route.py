@@ -47,6 +47,10 @@ def _install(monkeypatch, shelters, roads, routes_for):
     async def osrm(start_lng, start_lat, dest_lng, dest_lat):
         return routes_for(dest_lat, dest_lng)
 
+    async def no_local_destinations(*_args, **_kwargs):
+        return {"status": "failed", "data": [], "last_updated": None, "source": "OpenStreetMap Overpass API", "error": "skipped in test"}
+
+    monkeypatch.setattr("backend.services.routing.get_evacuation_destinations", no_local_destinations)
     monkeypatch.setattr("backend.services.routing.get_real_shelters_and_stations", shelters_response)
     monkeypatch.setattr("backend.services.routing.fetch_blocked_roads", blocked)
     monkeypatch.setattr("backend.services.routing._request_osrm_routes", osrm)

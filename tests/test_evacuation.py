@@ -10,7 +10,7 @@ client = TestClient(app)
 
 
 def test_empty_overpass_does_not_invent_a_destination(monkeypatch):
-    async def failed_shelters():
+    async def failed_shelters(*_args, **_kwargs):
         return {
             "source": "OpenStreetMap Overpass API",
             "status": "failed",
@@ -19,6 +19,7 @@ def test_empty_overpass_does_not_invent_a_destination(monkeypatch):
             "error": "All Overpass API mirrors unreachable from this network",
         }
 
+    monkeypatch.setattr("backend.services.routing.get_evacuation_destinations", failed_shelters)
     monkeypatch.setattr("backend.services.routing.get_real_shelters_and_stations", failed_shelters)
     route = asyncio.run(find_evacuation_route(17.39144, 78.470213, "hyd-hotspot-nampally-metro", "Nampally"))
     assert route is None
@@ -26,9 +27,13 @@ def test_empty_overpass_does_not_invent_a_destination(monkeypatch):
 
 def test_route_endpoint_reports_no_verified_destination(monkeypatch, officer_headers):
     async def no_route(**kwargs):
-        return None
+        return {
+            "status": "no_destination",
+            "message": "No verified destination found. OpenStreetMap did not return a shelter, community centre, or hospital inside Hyderabad.",
+            "route": None,
+        }
 
-    monkeypatch.setattr("backend.routers.routes.find_evacuation_route", no_route)
+    monkeypatch.setattr("backend.routers.routes.lookup_evacuation", no_route)
     response = client.post("/api/evacuation-route", headers=officer_headers, json={
         "zone_id": "hyd-hotspot-nampally-metro",
         "zone_name": "Nampally Metro Underpass",

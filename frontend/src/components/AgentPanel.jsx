@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send } from 'lucide-react';
+import { ArrowRight, Check, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send, X } from 'lucide-react';
 import { useLanguage } from '../i18n.jsx';
 import OperationsCalendar from './OperationsCalendar';
-import PredictChat from './PredictChat';
 import RespondSmsPanel from './RespondSmsPanel';
 
 const agents = {
@@ -40,30 +39,22 @@ const SUGGESTION_CHIPS = [
 ];
 
 const AGENT_IDS = ['predict', 'prepare', 'respond'];
+const NEXT_AFTER = { predict: 'prepare', prepare: 'respond', respond: 'complete' };
+const GATE_COPY = {
+  prepare: {
+    title: 'Predict ready — officer approval required',
+    action: 'Approve Predict → run Prepare',
+  },
+  respond: {
+    title: 'Prepare ready — officer approval required',
+    action: 'Approve Prepare → run Respond',
+  },
+  complete: {
+    title: 'Respond ready — officer approval required',
+    action: 'Approve Respond → end sequence',
+  },
+};
 const MODEL_FORECAST_ORDER = ['rainfall', 'heavy_rain', 'heatwave', 'cyclone'];
-
-function istDateString(offsetDays = 0) {
-  const shifted = new Date(Date.now() + 5.5 * 3600000 + offsetDays * 86400000);
-  const year = shifted.getUTCFullYear();
-  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(shifted.getUTCDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function zoneLatLng(zone) {
-  const polygon = zone?.polygon;
-  if (polygon?.type === 'Point' && Array.isArray(polygon.coordinates) && polygon.coordinates.length >= 2) {
-    const lng = Number(polygon.coordinates[0]);
-    const lat = Number(polygon.coordinates[1]);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-  }
-  if (zone?.lat != null && zone?.lng != null) {
-    const lat = Number(zone.lat);
-    const lng = Number(zone.lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-  }
-  return null;
-}
 
 function ModelForecastPanel({ forecasts }) {
   if (!forecasts) return null;
@@ -130,9 +121,13 @@ function ModelForecastPanel({ forecasts }) {
   );
 }
 
-function agentCardStatus(id, loadingAgents, results, errors) {
+function agentCardStatus(id, loadingAgents, results, errors, sequenceGate) {
   if (loadingAgents?.[id]) return 'running';
   if (errors?.[id]) return 'error';
+  if (sequenceGate === id) return 'queued';
+  if (sequenceGate === 'complete' && id === 'respond') return 'needs_approval';
+  if (sequenceGate === 'prepare' && id === 'predict') return 'needs_approval';
+  if (sequenceGate === 'respond' && id === 'prepare') return 'needs_approval';
   if (results?.[id]) return 'done';
   return 'idle';
 }
@@ -143,8 +138,8 @@ export default function AgentPanel({
   errors = {},
   loadingAgents = {},
   onRun,
-  onRunAll,
   onReviewPreparation,
+  onShowEvacuationRoute,
   riskZones,
   operationsPlan,
 }) {
@@ -153,52 +148,99 @@ export default function AgentPanel({
   const [selected, setSelected] = useState('predict');
   const [historyQuery, setHistoryQuery] = useState('');
   const [areaQuery, setAreaQuery] = useState('');
-  const [replayDate, setReplayDate] = useState('');
-  const [locationChoice, setLocationChoice] = useState('training-cell');
+  const [sequenceActive, setSequenceActive] = useState(false);
+  const [sequenceGate, setSequenceGate] = useState(null);
+  const [sequenceBusy, setSequenceBusy] = useState(false);
+  const [predictSnapshot, setPredictSnapshot] = useState(null);
+  const [prepareSnapshot, setPrepareSnapshot] = useState(null);
 
   const selectedResult = results[selected];
   const current = agents[selected];
-  const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]);
+  const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]) || sequenceBusy;
   const zoneName = (id) => riskZones?.find(zone => zone.id === id)?.name || Object.values(results).flatMap(result => result?.analysis_areas || []).find(area => area.zone_id === id)?.zone_name || id;
 
   const handleChipClick = (chipText) => {
     setHistoryQuery(chipText);
   };
 
-  const locationOptions = [{ id: 'training-cell', label: 'Training cell (17.385°N, 78.487°E)' }];
-  (riskZones || []).forEach((zone) => {
-    const point = zoneLatLng(zone);
-    if (!point) return;
-    locationOptions.push({ id: zone.id, label: zone.name || zone.id, ...point });
-  });
-
   const buildInputs = () => {
     const inputs = {};
     if (historyQuery.trim()) inputs.officer_query = historyQuery.trim();
     if (areaQuery.trim()) inputs.area_query = areaQuery.trim();
-    if (replayDate) inputs.replay_date = replayDate;
-    const chosen = locationOptions.find((item) => item.id === locationChoice);
-    if (chosen?.lat != null && chosen?.lng != null) {
-      inputs.lat = chosen.lat;
-      inputs.lng = chosen.lng;
-    }
     return inputs;
   };
 
+  const resetSequence = () => {
+    setSequenceActive(false);
+    setSequenceGate(null);
+    setSequenceBusy(false);
+    setPredictSnapshot(null);
+    setPrepareSnapshot(null);
+  };
+
   const handleTriggerRun = (agentId = selected) => {
+    if (sequenceActive) return;
     const configured = agentId === 'predict' ? status?.groq_configured : status?.configured;
     if (!configured) return;
     onRun(agentId, true, language, buildInputs());
   };
 
-  const handleRunAll = async () => {
-    if (!canRunAll || !onRunAll) return;
-    await onRunAll({
-      confirmGoogleProcessing: true,
-      confirmGroqProcessing: true,
-      runLanguage: language,
-      inputs: buildInputs(),
-    });
+  const handleStartSequence = async () => {
+    if (!canStartSequence || !onRun) return;
+    setSequenceActive(true);
+    setSequenceGate(null);
+    setPredictSnapshot(null);
+    setPrepareSnapshot(null);
+    setSelected('predict');
+    setSequenceBusy(true);
+    try {
+      const result = await onRun('predict', true, language, buildInputs());
+      if (!result) {
+        resetSequence();
+        return;
+      }
+      setPredictSnapshot(result);
+      setSequenceGate('prepare');
+    } catch {
+      resetSequence();
+    } finally {
+      setSequenceBusy(false);
+    }
+  };
+
+  const handleApproveGate = async () => {
+    if (!sequenceGate || sequenceBusy || !onRun) return;
+    if (sequenceGate === 'complete') {
+      resetSequence();
+      return;
+    }
+
+    const nextAgent = sequenceGate;
+    setSequenceBusy(true);
+    setSequenceGate(null);
+    setSelected(nextAgent);
+    try {
+      const inputs = { ...buildInputs() };
+      if (nextAgent === 'prepare') {
+        inputs.previous_agent_output = predictSnapshot?.predict ?? null;
+      } else if (nextAgent === 'respond') {
+        inputs.previous_agent_output = {
+          predict: predictSnapshot?.predict ?? results.predict?.predict ?? null,
+          prepare: prepareSnapshot?.prepare ?? results.prepare?.prepare ?? null,
+        };
+      }
+      const result = await onRun(nextAgent, true, language, inputs);
+      if (!result) {
+        resetSequence();
+        return;
+      }
+      if (nextAgent === 'prepare') setPrepareSnapshot(result);
+      setSequenceGate(NEXT_AFTER[nextAgent]);
+    } catch {
+      resetSequence();
+    } finally {
+      setSequenceBusy(false);
+    }
   };
 
   const assessmentLabels = {
@@ -217,14 +259,16 @@ export default function AgentPanel({
     }
   };
 
-  const canRunAll = Boolean(
+  const canStartSequence = Boolean(
     historyQuery.trim() &&
     status?.groq_configured &&
     status?.configured &&
-    !anyRunning
+    !anyRunning &&
+    !sequenceActive
   );
 
-  const getRunAllDisabledReason = () => {
+  const getStartDisabledReason = () => {
+    if (sequenceActive) return sequenceGate ? 'Waiting for officer approval before the next agent.' : 'Sequence in progress…';
     if (!historyQuery.trim()) return 'Enter an incident instruction';
     if (!status?.groq_configured || !status?.configured) return 'AI models not fully configured.';
     return '';
@@ -232,10 +276,14 @@ export default function AgentPanel({
 
   const statusLabel = (state) => {
     if (state === 'running') return 'Running…';
+    if (state === 'needs_approval') return 'Needs approval';
+    if (state === 'queued') return 'Queued';
     if (state === 'done') return 'Done';
     if (state === 'error') return 'Error';
     return 'Idle';
   };
+
+  const gateCopy = sequenceGate ? GATE_COPY[sequenceGate] : null;
 
   return (
     <div className="flex flex-col gap-8 text-[14px]">
@@ -246,7 +294,7 @@ export default function AgentPanel({
             Incident Command Form
           </h2>
           <p className="text-[14px] text-[#475569] mt-1">
-            Describe the situation once to run Predict, Prepare and Respond together on the same context.
+            Run Predict, Prepare, and Respond in order. Each agent waits for officer approval before the next one starts.
           </p>
         </div>
 
@@ -260,60 +308,71 @@ export default function AgentPanel({
             onChange={(e) => setHistoryQuery(e.target.value)}
             placeholder="e.g. Retrieve recent rain effects and prepare for expected flooding near Musi river"
             className="vp-input"
+            disabled={sequenceActive}
           />
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC]">{chip}</button>)}
+            {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} disabled={sequenceActive} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC] disabled:opacity-50">{chip}</button>)}
           </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
-            Model location
-            <select
-              value={locationChoice}
-              onChange={(event) => setLocationChoice(event.target.value)}
-              className="vp-input"
-            >
-              {locationOptions.map((item) => (
-                <option key={item.id} value={item.id}>{item.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
-            Replay date
-            <input
-              type="date"
-              value={replayDate}
-              max={istDateString(-1)}
-              onChange={(event) => setReplayDate(event.target.value)}
-              className="vp-input"
-            />
-          </label>
-        </div>
-        <p className="text-[12px] text-[#64748B]">
-          Leave the date empty for the live forecast. A date replays that past day from the Open-Meteo archive, using only earlier days as features, and does not write to live operations. Points more than 40 km from the training cell are not scored.
-        </p>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
           <div className="text-[12px] text-[#64748B]">
-            {!canRunAll && getRunAllDisabledReason()}
+            {!canStartSequence && getStartDisabledReason()}
           </div>
 
           <button
-            onClick={handleRunAll}
-            disabled={!canRunAll}
+            onClick={handleStartSequence}
+            disabled={!canStartSequence}
             className="vp-btn vp-btn-primary"
           >
-            {anyRunning ? (
+            {sequenceBusy && !sequenceGate ? (
               <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />
             ) : (
               <Sparkles className="w-4 h-4" strokeWidth={1.5} />
             )}
             <span>
-              {anyRunning ? 'Running agents…' : 'Run all 3 agents'}
+              {sequenceBusy && !sequenceGate ? 'Running Predict…' : 'Start with Predict'}
             </span>
           </button>
         </div>
+
+        {gateCopy && (
+          <div className="flex flex-col gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#09090B]" strokeWidth={1.5} />
+              <div>
+                <p className="text-[14px] font-medium text-[#0F172A]">{gateCopy.title}</p>
+                <p className="mt-1 text-[12px] text-[#64748B]">
+                  Review the agent report below. Nothing advances until you approve. Reject stops the sequence.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleApproveGate}
+                disabled={sequenceBusy}
+                className="vp-btn vp-btn-primary"
+              >
+                {sequenceBusy ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <Check className="w-4 h-4" strokeWidth={1.5} />
+                )}
+                <span>{gateCopy.action}</span>
+              </button>
+              <button
+                type="button"
+                onClick={resetSequence}
+                disabled={sequenceBusy}
+                className="vp-btn vp-btn-secondary"
+              >
+                <X className="w-4 h-4" strokeWidth={1.5} />
+                <span>Reject / stop sequence</span>
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ── THREE AGENT CARDS ── */}
@@ -321,7 +380,7 @@ export default function AgentPanel({
         {AGENT_IDS.map((id) => {
           const item = agents[id];
           const Icon = item.icon;
-          const state = agentCardStatus(id, loadingAgents, results, errors);
+          const state = agentCardStatus(id, loadingAgents, results, errors, sequenceGate);
           const active = selected === id;
           const configured = id === 'predict' ? status?.groq_configured : status?.configured;
           return (
@@ -339,6 +398,8 @@ export default function AgentPanel({
                   </div>
                   <span className={`text-[11px] font-medium px-2 py-0.5 rounded-[4px] ${
                     state === 'running' ? 'bg-[#F4F4F5] text-[#09090B]' :
+                    state === 'needs_approval' ? 'bg-[#FEF3C7] text-[#B45309]' :
+                    state === 'queued' ? 'bg-[#F4F4F5] text-[#475569]' :
                     state === 'done' ? 'bg-[#DCFCE7] text-[#16A34A]' :
                     state === 'error' ? 'bg-[#FEE2E2] text-[#DC2626]' :
                     'bg-[#F1F5F9] text-[#64748B]'
@@ -355,9 +416,11 @@ export default function AgentPanel({
               {errors[id] && (
                 <div className="text-[12px] text-[#DC2626]">
                   {errors[id]}
-                  <button type="button" onClick={() => handleTriggerRun(id)} className="ml-2 font-medium underline">
-                    Retry
-                  </button>
+                  {!sequenceActive && (
+                    <button type="button" onClick={() => handleTriggerRun(id)} className="ml-2 font-medium underline">
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -370,7 +433,7 @@ export default function AgentPanel({
               <button
                 type="button"
                 onClick={() => handleTriggerRun(id)}
-                disabled={anyRunning || !configured || !historyQuery.trim()}
+                disabled={sequenceActive || anyRunning || !configured || !historyQuery.trim()}
                 className="mt-auto vp-btn vp-btn-secondary self-start"
               >
                 {loadingAgents?.[id] ? (
@@ -384,14 +447,6 @@ export default function AgentPanel({
           );
         })}
       </section>
-
-      <div className={selected === 'predict' ? 'contents' : 'hidden'} aria-hidden={selected !== 'predict'}>
-        <PredictChat
-          groqConfigured={Boolean(status?.groq_configured)}
-          groqConsent={true}
-          onUseForRunAll={(text) => setHistoryQuery(text)}
-        />
-      </div>
 
       {/* ── SELECTED AGENT DETAIL ── */}
       <section className="flex flex-col gap-6">
@@ -510,6 +565,45 @@ export default function AgentPanel({
                   </p>
                 </div>
                 <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
+
+                <div className="flex flex-col gap-2">
+                  <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+                    Evacuation routes
+                  </div>
+                  {(selectedResult.evacuation_routes || []).length === 0 && (
+                    <p className="text-[13px] text-[#64748B]">No evacuation route was calculated for this run.</p>
+                  )}
+                  {(selectedResult.evacuation_routes || []).map((route) => {
+                    const ready = route.status === 'road_network' && route.geometry;
+                    const km = Number(route.distance_meters);
+                    const mins = Number(route.duration_seconds);
+                    return (
+                      <button
+                        key={route.zone_id || route.message}
+                        type="button"
+                        onClick={() => onShowEvacuationRoute?.(route)}
+                        className="text-left rounded-[6px] border border-[#E2E8F0] px-3 py-2 hover:bg-[#F8FAFC]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[#0F172A] text-[14px]">{route.zone_name || 'Hotspot'}</span>
+                          <span className={`text-[11px] font-medium ${ready ? 'text-[#16A34A]' : 'text-[#B45309]'}`}>
+                            {ready ? (route.freshness === 'stale' ? 'Stale road network' : 'Road network') : 'Unavailable'}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#475569] mt-1">
+                          {ready
+                            ? `${route.shelter_name} · ${Number.isFinite(km) ? `${(km / 1000).toFixed(1)} km` : 'distance not available'} · ${Number.isFinite(mins) ? `${Math.round(mins / 60)} min` : 'time not available'}`
+                            : (route.message || 'Road-network routing is unavailable. No route was invented.')}
+                        </p>
+                        <p className="text-[11px] text-[#64748B] mt-1">
+                          {route.source || 'OSRM'}
+                          {route.fetched_at ? ` · ${new Date(route.fetched_at).toLocaleString()}` : ''}
+                        </p>
+                      </button>
+                    );
+                  })}
+                  <p className="text-[12px] text-[#64748B]">Showing a route on the map does not dispatch anyone. Officer approval is still required.</p>
+                </div>
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.prepare?.readiness_actions || []).map((item, idx) => (

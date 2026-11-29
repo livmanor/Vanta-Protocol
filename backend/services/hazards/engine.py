@@ -100,8 +100,8 @@ class UnifiedHazardEngine:
         # Also pull live urban flood hotspots from risk_engine if available
         # to ensure the tactical map shows all active hazards in one view
         try:
-            from backend.services.risk_engine import compute_real_risk_zones
-            zones = await compute_real_risk_zones(include_rule_score=True)
+            from backend.services.feed_ingest import get_risk_zones_for_request
+            zones = await get_risk_zones_for_request()
             flood_status_counts = 0
             for z in zones:
                 if z.risk_level and z.risk_level >= 2:
