@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send } from 'lucide-react';
+import { ArrowRight, Check, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send, X } from 'lucide-react';
 import { useLanguage } from '../i18n.jsx';
 import OperationsCalendar from './OperationsCalendar';
 import RespondSmsPanel from './RespondSmsPanel';
@@ -39,10 +39,29 @@ const SUGGESTION_CHIPS = [
 ];
 
 const AGENT_IDS = ['predict', 'prepare', 'respond'];
+const NEXT_AFTER = { predict: 'prepare', prepare: 'respond', respond: 'complete' };
+const GATE_COPY = {
+  prepare: {
+    title: 'Predict ready — officer approval required',
+    action: 'Approve Predict → run Prepare',
+  },
+  respond: {
+    title: 'Prepare ready — officer approval required',
+    action: 'Approve Prepare → run Respond',
+  },
+  complete: {
+    title: 'Respond ready — officer approval required',
+    action: 'Approve Respond → end sequence',
+  },
+};
 
-function agentCardStatus(id, loadingAgents, results, errors) {
+function agentCardStatus(id, loadingAgents, results, errors, sequenceGate) {
   if (loadingAgents?.[id]) return 'running';
   if (errors?.[id]) return 'error';
+  if (sequenceGate === id) return 'queued';
+  if (sequenceGate === 'complete' && id === 'respond') return 'needs_approval';
+  if (sequenceGate === 'prepare' && id === 'predict') return 'needs_approval';
+  if (sequenceGate === 'respond' && id === 'prepare') return 'needs_approval';
   if (results?.[id]) return 'done';
   return 'idle';
 }
@@ -53,7 +72,6 @@ export default function AgentPanel({
   errors = {},
   loadingAgents = {},
   onRun,
-  onRunAll,
   onReviewPreparation,
   riskZones,
   operationsPlan,
@@ -63,10 +81,15 @@ export default function AgentPanel({
   const [selected, setSelected] = useState('predict');
   const [historyQuery, setHistoryQuery] = useState('');
   const [areaQuery, setAreaQuery] = useState('');
+  const [sequenceActive, setSequenceActive] = useState(false);
+  const [sequenceGate, setSequenceGate] = useState(null);
+  const [sequenceBusy, setSequenceBusy] = useState(false);
+  const [predictSnapshot, setPredictSnapshot] = useState(null);
+  const [prepareSnapshot, setPrepareSnapshot] = useState(null);
 
   const selectedResult = results[selected];
   const current = agents[selected];
-  const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]);
+  const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]) || sequenceBusy;
   const zoneName = (id) => riskZones?.find(zone => zone.id === id)?.name || Object.values(results).flatMap(result => result?.analysis_areas || []).find(area => area.zone_id === id)?.zone_name || id;
 
   const handleChipClick = (chipText) => {
@@ -80,20 +103,77 @@ export default function AgentPanel({
     return inputs;
   };
 
+  const resetSequence = () => {
+    setSequenceActive(false);
+    setSequenceGate(null);
+    setSequenceBusy(false);
+    setPredictSnapshot(null);
+    setPrepareSnapshot(null);
+  };
+
   const handleTriggerRun = (agentId = selected) => {
+    if (sequenceActive) return;
     const configured = agentId === 'predict' ? status?.groq_configured : status?.configured;
     if (!configured) return;
     onRun(agentId, true, language, buildInputs());
   };
 
-  const handleRunAll = async () => {
-    if (!canRunAll || !onRunAll) return;
-    await onRunAll({
-      confirmGoogleProcessing: true,
-      confirmGroqProcessing: true,
-      runLanguage: language,
-      inputs: buildInputs(),
-    });
+  const handleStartSequence = async () => {
+    if (!canStartSequence || !onRun) return;
+    setSequenceActive(true);
+    setSequenceGate(null);
+    setPredictSnapshot(null);
+    setPrepareSnapshot(null);
+    setSelected('predict');
+    setSequenceBusy(true);
+    try {
+      const result = await onRun('predict', true, language, buildInputs());
+      if (!result) {
+        resetSequence();
+        return;
+      }
+      setPredictSnapshot(result);
+      setSequenceGate('prepare');
+    } catch {
+      resetSequence();
+    } finally {
+      setSequenceBusy(false);
+    }
+  };
+
+  const handleApproveGate = async () => {
+    if (!sequenceGate || sequenceBusy || !onRun) return;
+    if (sequenceGate === 'complete') {
+      resetSequence();
+      return;
+    }
+
+    const nextAgent = sequenceGate;
+    setSequenceBusy(true);
+    setSequenceGate(null);
+    setSelected(nextAgent);
+    try {
+      const inputs = { ...buildInputs() };
+      if (nextAgent === 'prepare') {
+        inputs.previous_agent_output = predictSnapshot?.predict ?? null;
+      } else if (nextAgent === 'respond') {
+        inputs.previous_agent_output = {
+          predict: predictSnapshot?.predict ?? results.predict?.predict ?? null,
+          prepare: prepareSnapshot?.prepare ?? results.prepare?.prepare ?? null,
+        };
+      }
+      const result = await onRun(nextAgent, true, language, inputs);
+      if (!result) {
+        resetSequence();
+        return;
+      }
+      if (nextAgent === 'prepare') setPrepareSnapshot(result);
+      setSequenceGate(NEXT_AFTER[nextAgent]);
+    } catch {
+      resetSequence();
+    } finally {
+      setSequenceBusy(false);
+    }
   };
 
   const assessmentLabels = {
@@ -112,14 +192,16 @@ export default function AgentPanel({
     }
   };
 
-  const canRunAll = Boolean(
+  const canStartSequence = Boolean(
     historyQuery.trim() &&
     status?.groq_configured &&
     status?.configured &&
-    !anyRunning
+    !anyRunning &&
+    !sequenceActive
   );
 
-  const getRunAllDisabledReason = () => {
+  const getStartDisabledReason = () => {
+    if (sequenceActive) return sequenceGate ? 'Waiting for officer approval before the next agent.' : 'Sequence in progress…';
     if (!historyQuery.trim()) return 'Enter an incident instruction';
     if (!status?.groq_configured || !status?.configured) return 'AI models not fully configured.';
     return '';
@@ -127,10 +209,14 @@ export default function AgentPanel({
 
   const statusLabel = (state) => {
     if (state === 'running') return 'Running…';
+    if (state === 'needs_approval') return 'Needs approval';
+    if (state === 'queued') return 'Queued';
     if (state === 'done') return 'Done';
     if (state === 'error') return 'Error';
     return 'Idle';
   };
+
+  const gateCopy = sequenceGate ? GATE_COPY[sequenceGate] : null;
 
   return (
     <div className="flex flex-col gap-8 text-[14px]">
@@ -141,7 +227,7 @@ export default function AgentPanel({
             Incident Command Form
           </h2>
           <p className="text-[14px] text-[#475569] mt-1">
-            Describe the situation once to run Predict, Prepare and Respond together on the same context.
+            Run Predict, Prepare, and Respond in order. Each agent waits for officer approval before the next one starts.
           </p>
         </div>
 
@@ -155,32 +241,71 @@ export default function AgentPanel({
             onChange={(e) => setHistoryQuery(e.target.value)}
             placeholder="e.g. Retrieve recent rain effects and prepare for expected flooding near Musi river"
             className="vp-input"
+            disabled={sequenceActive}
           />
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC]">{chip}</button>)}
+            {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} disabled={sequenceActive} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC] disabled:opacity-50">{chip}</button>)}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
           <div className="text-[12px] text-[#64748B]">
-            {!canRunAll && getRunAllDisabledReason()}
+            {!canStartSequence && getStartDisabledReason()}
           </div>
 
           <button
-            onClick={handleRunAll}
-            disabled={!canRunAll}
+            onClick={handleStartSequence}
+            disabled={!canStartSequence}
             className="vp-btn vp-btn-primary"
           >
-            {anyRunning ? (
+            {sequenceBusy && !sequenceGate ? (
               <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />
             ) : (
               <Sparkles className="w-4 h-4" strokeWidth={1.5} />
             )}
             <span>
-              {anyRunning ? 'Running agents…' : 'Run all 3 agents'}
+              {sequenceBusy && !sequenceGate ? 'Running Predict…' : 'Start with Predict'}
             </span>
           </button>
         </div>
+
+        {gateCopy && (
+          <div className="flex flex-col gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#09090B]" strokeWidth={1.5} />
+              <div>
+                <p className="text-[14px] font-medium text-[#0F172A]">{gateCopy.title}</p>
+                <p className="mt-1 text-[12px] text-[#64748B]">
+                  Review the agent report below. Nothing advances until you approve. Reject stops the sequence.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleApproveGate}
+                disabled={sequenceBusy}
+                className="vp-btn vp-btn-primary"
+              >
+                {sequenceBusy ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                ) : (
+                  <Check className="w-4 h-4" strokeWidth={1.5} />
+                )}
+                <span>{gateCopy.action}</span>
+              </button>
+              <button
+                type="button"
+                onClick={resetSequence}
+                disabled={sequenceBusy}
+                className="vp-btn vp-btn-secondary"
+              >
+                <X className="w-4 h-4" strokeWidth={1.5} />
+                <span>Reject / stop sequence</span>
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ── THREE AGENT CARDS ── */}
@@ -188,7 +313,7 @@ export default function AgentPanel({
         {AGENT_IDS.map((id) => {
           const item = agents[id];
           const Icon = item.icon;
-          const state = agentCardStatus(id, loadingAgents, results, errors);
+          const state = agentCardStatus(id, loadingAgents, results, errors, sequenceGate);
           const active = selected === id;
           const configured = id === 'predict' ? status?.groq_configured : status?.configured;
           return (
@@ -206,6 +331,8 @@ export default function AgentPanel({
                   </div>
                   <span className={`text-[11px] font-medium px-2 py-0.5 rounded-[4px] ${
                     state === 'running' ? 'bg-[#F4F4F5] text-[#09090B]' :
+                    state === 'needs_approval' ? 'bg-[#FEF3C7] text-[#B45309]' :
+                    state === 'queued' ? 'bg-[#F4F4F5] text-[#475569]' :
                     state === 'done' ? 'bg-[#DCFCE7] text-[#16A34A]' :
                     state === 'error' ? 'bg-[#FEE2E2] text-[#DC2626]' :
                     'bg-[#F1F5F9] text-[#64748B]'
@@ -222,9 +349,11 @@ export default function AgentPanel({
               {errors[id] && (
                 <div className="text-[12px] text-[#DC2626]">
                   {errors[id]}
-                  <button type="button" onClick={() => handleTriggerRun(id)} className="ml-2 font-medium underline">
-                    Retry
-                  </button>
+                  {!sequenceActive && (
+                    <button type="button" onClick={() => handleTriggerRun(id)} className="ml-2 font-medium underline">
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -237,7 +366,7 @@ export default function AgentPanel({
               <button
                 type="button"
                 onClick={() => handleTriggerRun(id)}
-                disabled={anyRunning || !configured || !historyQuery.trim()}
+                disabled={sequenceActive || anyRunning || !configured || !historyQuery.trim()}
                 className="mt-auto vp-btn vp-btn-secondary self-start"
               >
                 {loadingAgents?.[id] ? (

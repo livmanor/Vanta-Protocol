@@ -25,7 +25,7 @@ import {
   fetchIncidents, fetchIncidentTriage, reportIncident, updateIncidentStatus, deleteIncident,
   fetchPrepositionSuggestions,
   approvePrepositioning, generateEvacuationRoute, fetchBlockedRoads,
-  reportBlockedRoad, fetchZoneWeather, fetchAgentStatus, runAgent, runAllAgents,
+  reportBlockedRoad, fetchZoneWeather, fetchAgentStatus, runAgent,
   refreshOperationsPlan, logoutOfficer, fetchCapAlerts, fetchReplay,
   fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport
 } from './api';
@@ -284,48 +284,6 @@ export default function App() {
       return null;
     } finally {
       setLoadingAgents(previous => ({ ...previous, [agentId]: false }));
-    }
-  };
-
-  const handleRunAllAgents = async ({ confirmGoogleProcessing, confirmGroqProcessing, runLanguage, inputs = {} }) => {
-    const ids = ['predict', 'prepare', 'respond'];
-    setLoadingAgents(Object.fromEntries(ids.map((id) => [id, true])));
-    setAgentErrors((previous) => {
-      const next = { ...previous };
-      ids.forEach((id) => { next[id] = ''; });
-      return next;
-    });
-    try {
-      await runAllAgents({
-        confirmGoogleProcessing,
-        confirmGroqProcessing,
-        language: runLanguage || language,
-        inputs,
-        onPartial: (agentId, result, errorMessage) => {
-          if (result) {
-            setAgentResults((previous) => ({ ...previous, [agentId]: result }));
-            setAgentErrors((previous) => ({ ...previous, [agentId]: '' }));
-          } else if (errorMessage) {
-            setAgentErrors((previous) => ({ ...previous, [agentId]: errorMessage }));
-          }
-          setLoadingAgents((previous) => ({ ...previous, [agentId]: false }));
-        },
-      });
-    } catch (err) {
-      const msg = err.message || 'Agent workflow failed';
-      setAgentErrors((previous) => {
-        const next = { ...previous };
-        ids.forEach((id) => {
-          if (loadingAgents[id] !== false && !next[id]) next[id] = msg;
-        });
-        return next;
-      });
-    } finally {
-      setLoadingAgents((previous) => {
-        const next = { ...previous };
-        ids.forEach((id) => { next[id] = false; });
-        return next;
-      });
     }
   };
 
@@ -1247,7 +1205,6 @@ export default function App() {
                   errors={agentErrors}
                   loadingAgents={loadingAgents}
                   onRun={handleRunAgent}
-                  onRunAll={handleRunAllAgents}
                   onReviewPreparation={() => { setView('map'); setActiveTab('preposition'); }}
                   riskZones={riskZones}
                   operationsPlan={operationsPlan}
