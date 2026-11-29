@@ -24,7 +24,7 @@ from backend.auth.citizens import (
     review_report,
 )
 from backend.auth.officer import OfficerIdentity, get_optional_officer, require_officer
-from backend.auth.settings import cookie_secure
+from backend.auth.settings import auth_required, cookie_secure
 from backend.config import settings
 from backend.db import insert_incident, log_officer_decision
 from backend.models import Incident
@@ -173,7 +173,7 @@ async def citizen_report_photo(
     if not citizen:
         citizen = await citizen_for_token(_extract_token(request))
     if officer is None and (not citizen or citizen["id"] != report["citizen_id"]):
-        if settings.AUTH_REQUIRED:
+        if auth_required():
             raise HTTPException(status_code=401, detail="Sign in to view this photo.")
     photo = await get_report_photo(report_id)
     if not photo:

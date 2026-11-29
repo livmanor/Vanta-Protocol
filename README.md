@@ -155,14 +155,17 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-On macOS or Linux, use `cp .env.example .env`. Set local officer login values in `.env` and choose a private password:
+On macOS or Linux, use `cp .env.example .env`. Officer sign-in is on by default. Set both bootstrap values in `.env` and choose a private password, then restart the API. If either value is missing, officer login is refused and the sign-in page explains how to set them:
 
 ```env
 AUTH_REQUIRED=true
+AUTH_DEV_BYPASS=false
 BOOTSTRAP_OFFICER_USERNAME=watch.officer
 BOOTSTRAP_OFFICER_PASSWORD=choose-a-private-password
 BOOTSTRAP_OFFICER_DISPLAY_NAME=Watch Officer
 ```
+
+`AUTH_DEV_BYPASS=true` is the only way to open officer APIs without a session. Leave it `false`. When it is on, the API logs a warning and every unsigned request shares one local-dev officer id.
 
 Optional integrations:
 
@@ -199,7 +202,7 @@ cd frontend
 npm run dev
 ```
 
-Open **[http://127.0.0.1:5173](http://127.0.0.1:5173)** and sign in with the bootstrap credentials from `.env`.
+Open **[http://127.0.0.1:5173](http://127.0.0.1:5173)**. The landing page, Docs, and Citizen field report are public. **Enter Control Room** asks for the bootstrap username and password, then returns to the control room. Sign out from the control room header.
 
 | Local endpoint | Purpose |
 |:--|:--|
@@ -234,14 +237,14 @@ SMS test mode is enabled by default and logs messages only. To send real message
 | `python` is not found | Install Python 3.10+ and add it to PATH. |
 | `npm` is not found | Install Node.js 18+ and reopen the terminal. |
 | Port 8000 is busy | Stop the other process or choose another Uvicorn port. |
-| API says unauthorized | Sign in again and check the bootstrap values in `.env`. |
+| API says unauthorized | Sign in again. If the sign-in page names `BOOTSTRAP_OFFICER_USERNAME` or `BOOTSTRAP_OFFICER_PASSWORD`, set both in `.env` and restart the API. |
 | AI agents need setup | Configure the relevant Groq or Gemini key, then restart the API. |
 | Wildfire data is unavailable | Configure `MAP_KEY` or `NASA_FIRMS_MAP_KEY`; otherwise `missing_credentials` is expected. |
 | A feed is stale or failed | Check connectivity and the source status shown in the app. No data is substituted. |
 
 ## Sign-in and local data
 
-Control-room accounts are stored locally in SQLite. Passwords use bcrypt and sessions use an opaque token in a cookie or `Authorization: Bearer` header. Set `AUTH_REQUIRED=true` and the bootstrap values in `.env`; the bootstrap officer is created once if missing. Health and SOS status remain public when authentication is enabled; other `/api` routes require a session.
+Control-room accounts are stored locally in SQLite. Passwords use bcrypt and sessions use an opaque token in an HttpOnly cookie or `Authorization: Bearer` header. Officer routes require that session. Health, auth config, officer login, citizen signup/login, and the SOS delivery callback stay public. The bootstrap officer is created once when `BOOTSTRAP_OFFICER_USERNAME` and `BOOTSTRAP_OFFICER_PASSWORD` are both set. `AUTH_REQUIRED=false` does not turn authentication off. `AUTH_DEV_BYPASS=true` is the explicit local opt-in, and it logs a warning.
 
 The live weather path batches unique roughly 0.1° cells, so the HTP points share upstream requests where possible. CAP XML fetches run concurrently (semaphore 6) before results are written to SQLite. Source status and alerts start before heavier dashboard requests.
 
@@ -309,7 +312,7 @@ With the backend running, these local endpoints expose the main feeds:
 - [`/api/risk-grid`](http://127.0.0.1:8000/api/risk-grid) · [`/api/weather`](http://127.0.0.1:8000/api/weather)
 - Replay example: `http://127.0.0.1:8000/api/replay?date=2024-09-01`
 
-Control-room endpoints require a session when `AUTH_REQUIRED=true`. Health and SOS status are public.
+Control-room endpoints require a session. Health, citizen signup, and the SOS delivery callback are public. `AUTH_DEV_BYPASS=true` is the only unsigned opt-in.
 
 ## Data and model boundaries
 

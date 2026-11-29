@@ -139,8 +139,7 @@ def test_live_rain_features_keep_the_latest_observed_day():
     assert TARGET_MM not in set(live.X["rain_0d"].dropna())
 
 
-def test_hazard_endpoints_with_mocked_forecast(monkeypatch):
-    monkeypatch.setenv("AUTH_REQUIRED", "false")
+def test_hazard_endpoints_with_mocked_forecast(monkeypatch, officer_headers):
     global_cache.clear()
     mh._BUNDLES.clear()
     seen = {}
@@ -166,14 +165,15 @@ def test_hazard_endpoints_with_mocked_forecast(monkeypatch):
     _Client.calls = []
     with patch.object(mh.httpx, "AsyncClient", _Client):
         with TestClient(app) as client:
-            rain = client.get("/api/predict/hazards/rain")
+            rain = client.get("/api/predict/hazards/rain", headers=officer_headers)
             cyclone = client.get(
                 "/api/predict/hazards/cyclone",
                 params={"wind_kt": 28, "lat": 14.5, "lon": 85.0, "month": 11},
+                headers=officer_headers,
             )
-            summary = client.get("/api/predict/hazards")
-            heat = client.get("/api/predict/hazards/heatwave")
-            missing = client.get("/api/predict/hazards/cyclone", params={"wind_kt": 28})
+            summary = client.get("/api/predict/hazards", headers=officer_headers)
+            heat = client.get("/api/predict/hazards/heatwave", headers=officer_headers)
+            missing = client.get("/api/predict/hazards/cyclone", params={"wind_kt": 28}, headers=officer_headers)
 
     assert rain.status_code == 200, rain.text
     body = rain.json()

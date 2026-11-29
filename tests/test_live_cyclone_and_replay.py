@@ -213,7 +213,7 @@ async def test_replay_does_not_write_the_live_forecast_log(monkeypatch):
     assert result["mode"] == "replay"
 
 
-def test_out_of_range_location_is_refused_without_a_score():
+def test_out_of_range_location_is_refused_without_a_score(officer_headers):
     delhi = resolve_location(28.6139, 77.2090)
     assert delhi["accepted"] is False
     assert delhi["scope"] == "out_of_range"
@@ -228,7 +228,7 @@ def test_out_of_range_location_is_refused_without_a_score():
     assert near["confidence"] == "low"
 
     with TestClient(app) as client:
-        response = client.get("/api/predict/rain", params={"lat": 28.6139, "lng": 77.2090})
+        response = client.get("/api/predict/rain", params={"lat": 28.6139, "lng": 77.2090}, headers=officer_headers)
     assert response.status_code == 200
     body = response.json()
     assert body["available"] is False
@@ -236,7 +236,7 @@ def test_out_of_range_location_is_refused_without_a_score():
     assert body["location_scope"] == "out_of_range"
 
     with TestClient(app) as client:
-        future = client.get("/api/predict/rain", params={"date": "2099-01-01"})
-        early = client.get("/api/predict/hazards/rain", params={"date": "2010-01-01"})
+        future = client.get("/api/predict/rain", params={"date": "2099-01-01"}, headers=officer_headers)
+        early = client.get("/api/predict/hazards/rain", params={"date": "2010-01-01"}, headers=officer_headers)
     assert future.status_code == 422
     assert early.status_code == 422

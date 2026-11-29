@@ -230,8 +230,9 @@ def test_recommended_actions_officer_approval_workflow():
 # 7. Hazards API Endpoints
 # ---------------------------------------------------------------------------
 
-def test_hazards_api_endpoints(client):
+def test_hazards_api_endpoints(client, officer_headers):
     """Verify HTTP endpoints /api/hazards, /api/hazards/modules, and /api/hazards/actions."""
+    client.headers.update(officer_headers)
     # 1. /api/hazards/modules
     res = client.get("/api/hazards/modules")
     assert res.status_code == 200

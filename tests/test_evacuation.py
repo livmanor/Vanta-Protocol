@@ -25,7 +25,7 @@ def test_empty_overpass_does_not_invent_a_destination(monkeypatch):
     assert route is None
 
 
-def test_route_endpoint_reports_no_verified_destination(monkeypatch):
+def test_route_endpoint_reports_no_verified_destination(monkeypatch, officer_headers):
     async def no_route(**kwargs):
         return {
             "status": "no_destination",
@@ -34,7 +34,7 @@ def test_route_endpoint_reports_no_verified_destination(monkeypatch):
         }
 
     monkeypatch.setattr("backend.routers.routes.lookup_evacuation", no_route)
-    response = client.post("/api/evacuation-route", json={
+    response = client.post("/api/evacuation-route", headers=officer_headers, json={
         "zone_id": "hyd-hotspot-nampally-metro",
         "zone_name": "Nampally Metro Underpass",
         "lat": 17.39144,

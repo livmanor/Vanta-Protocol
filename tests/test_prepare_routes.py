@@ -175,7 +175,7 @@ def test_hotspot_on_the_direct_line_is_avoided(monkeypatch):
     assert route.hazards_unavoidable == []
 
 
-def test_route_endpoint_reports_router_failure(monkeypatch):
+def test_route_endpoint_reports_router_failure(monkeypatch, officer_headers):
     async def down(**kwargs):
         return {
             "status": "unavailable",
@@ -184,7 +184,7 @@ def test_route_endpoint_reports_router_failure(monkeypatch):
         }
 
     monkeypatch.setattr("backend.routers.routes.lookup_evacuation", down)
-    response = client.post("/api/evacuation-route", json={
+    response = client.post("/api/evacuation-route", headers=officer_headers, json={
         "zone_id": "zone-1",
         "zone_name": "Nampally",
         "lat": 17.39,

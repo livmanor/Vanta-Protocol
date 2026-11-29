@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.auth.middleware import SessionAuthMiddleware
 from backend.auth.citizens import ensure_bootstrap_citizen
 from backend.auth.sessions import ensure_bootstrap_officer
+from backend.auth.settings import log_auth_posture
 from backend.config import settings
 from backend.data_sources.cap_alerts import start_cap_poller, stop_cap_poller
 from backend.data_sources.htp_waterlogging import start_htp_poller, stop_htp_poller
@@ -21,6 +22,7 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing Vanta Protocol database...")
     await init_db()
     await ensure_bootstrap_officer()
+    log_auth_posture()
     await ensure_bootstrap_citizen()
     await hydrate_feed_snapshot()
     start_cap_poller()
