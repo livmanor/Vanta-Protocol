@@ -61,15 +61,11 @@ export default function AgentPanel({
   const { language } = useLanguage();
   const langIndex = language === 'hi' ? 1 : language === 'te' ? 2 : 0;
   const [selected, setSelected] = useState('predict');
-  const [groqConsent, setGroqConsent] = useState(true);
-  const [geminiConsent, setGeminiConsent] = useState(true);
   const [historyQuery, setHistoryQuery] = useState('');
   const [areaQuery, setAreaQuery] = useState('');
 
   const selectedResult = results[selected];
   const current = agents[selected];
-  const agentConfigured = selected === 'predict' ? status?.groq_configured : status?.configured;
-  const consent = selected === 'predict' ? groqConsent : geminiConsent;
   const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]);
   const zoneName = (id) => riskZones?.find(zone => zone.id === id)?.name || Object.values(results).flatMap(result => result?.analysis_areas || []).find(area => area.zone_id === id)?.zone_name || id;
 
@@ -86,16 +82,15 @@ export default function AgentPanel({
 
   const handleTriggerRun = (agentId = selected) => {
     const configured = agentId === 'predict' ? status?.groq_configured : status?.configured;
-    const agentConsent = agentId === 'predict' ? groqConsent : geminiConsent;
-    if (!configured || !agentConsent) return;
-    onRun(agentId, agentConsent, language, buildInputs());
+    if (!configured) return;
+    onRun(agentId, true, language, buildInputs());
   };
 
   const handleRunAll = async () => {
     if (!canRunAll || !onRunAll) return;
     await onRunAll({
-      confirmGoogleProcessing: geminiConsent,
-      confirmGroqProcessing: groqConsent,
+      confirmGoogleProcessing: true,
+      confirmGroqProcessing: true,
       runLanguage: language,
       inputs: buildInputs(),
     });
@@ -119,8 +114,6 @@ export default function AgentPanel({
 
   const canRunAll = Boolean(
     historyQuery.trim() &&
-    groqConsent &&
-    geminiConsent &&
     status?.groq_configured &&
     status?.configured &&
     !anyRunning
@@ -129,7 +122,6 @@ export default function AgentPanel({
   const getRunAllDisabledReason = () => {
     if (!historyQuery.trim()) return 'Enter an incident instruction';
     if (!status?.groq_configured || !status?.configured) return 'AI models not fully configured.';
-    if (!groqConsent || !geminiConsent) return 'Confirm both provider disclosures.';
     return '';
   };
 
@@ -167,17 +159,6 @@ export default function AgentPanel({
           <div className="mt-1 flex flex-wrap items-center gap-2">
             {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC]">{chip}</button>)}
           </div>
-        </div>
-
-        <div className="flex flex-col gap-2 text-[12px] text-[#475569]">
-          <label className="inline-flex items-center gap-2">
-            <input type="checkbox" checked={groqConsent} onChange={(e) => setGroqConsent(e.target.checked)} />
-            Confirm Groq processing for Predict on this run
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input type="checkbox" checked={geminiConsent} onChange={(e) => setGeminiConsent(e.target.checked)} />
-            Confirm Google Gemini processing for Prepare and Respond on this run
-          </label>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
@@ -256,7 +237,7 @@ export default function AgentPanel({
               <button
                 type="button"
                 onClick={() => handleTriggerRun(id)}
-                disabled={anyRunning || !configured || !(id === 'predict' ? groqConsent : geminiConsent) || !historyQuery.trim()}
+                disabled={anyRunning || !configured || !historyQuery.trim()}
                 className="mt-auto vp-btn vp-btn-secondary self-start"
               >
                 {loadingAgents?.[id] ? (

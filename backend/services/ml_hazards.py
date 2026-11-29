@@ -120,7 +120,9 @@ def _infer(bundle, X_row: pd.DataFrame) -> tuple[float, bool]:
             X_row = X_row.copy()
             X_row[col] = np.nan
     X = X_row[feats].fillna(0.0).infer_objects(copy=False)
-    p = float(bundle.predict_proba(X)[0, 1])
+    # HazardBundle.predict_proba returns a 1-d calibrated P(event) array
+    probs = np.asarray(bundle.predict_proba(X)).reshape(-1)
+    p = float(probs[0])
     alert = p >= bundle.threshold
     return p, alert
 
