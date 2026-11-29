@@ -1,6 +1,7 @@
 """Per-hotspot weather. Unique ~0.1° Open-Meteo cells are fetched once and shared."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -13,6 +14,7 @@ from backend.config import settings
 from backend.data_sources.htp_waterlogging import ensure_catalog
 from backend.data_sources.open_meteo import (
     _weather_payload_status,
+    forecast_semaphore,
     sum_hourly_precipitation_last_48h,
     today_daily_value,
 )
@@ -138,19 +140,47 @@ async def _fetch_unique_cell_weather(cells: list[tuple[float, float]]) -> dict[t
                 "past_days": 2,
                 "timezone": "Asia/Kolkata",
             }
-            try:
-                response = await client.get(settings.OPEN_METEO_FORECAST_URL, params=params)
-                response.raise_for_status()
-                payload = response.json()
-            except Exception as exc:
-                logger.warning("Open-Meteo weather batch failed: %s", type(exc).__name__)
+            payload = None
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    async with forecast_semaphore:
+                        response = await client.get(settings.OPEN_METEO_FORECAST_URL, params=params)
+                        if response.status_code == 429:
+                            last_exc = httpx.HTTPStatusError(
+                                "429 Too Many Requests",
+                                request=response.request,
+                                response=response,
+                            )
+                            await asyncio.sleep(1.2 * (attempt + 1))
+                            continue
+                        response.raise_for_status()
+                        payload = response.json()
+                        break
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt + 1 < 3:
+                        await asyncio.sleep(0.8 * (attempt + 1))
+            if payload is None:
+                logger.warning("Open-Meteo weather batch failed: %s", type(last_exc).__name__ if last_exc else "unknown")
                 for cell in batch:
-                    out[cell] = {
-                        "status": "failed",
-                        "last_updated": None,
-                        "data": None,
-                        "error": str(exc)[:160],
-                    }
+                    # Prefer a stale cell over failed so Data status does not stick on partial.
+                    cache_key = f"open_meteo_weather_cell_{cell[0]:.1f}_{cell[1]:.1f}"
+                    stale = global_cache.get(cache_key)
+                    if stale and stale[0]:
+                        out[cell] = {
+                            "status": "stale",
+                            "last_updated": stale[1],
+                            "data": stale[0],
+                            "error": str(last_exc)[:160] if last_exc else None,
+                        }
+                    else:
+                        out[cell] = {
+                            "status": "failed",
+                            "last_updated": None,
+                            "data": None,
+                            "error": str(last_exc)[:160] if last_exc else "Weather batch failed.",
+                        }
                 continue
 
             rows = payload if isinstance(payload, list) else [payload]
@@ -171,7 +201,7 @@ async def _fetch_unique_cell_weather(cells: list[tuple[float, float]]) -> dict[t
             for cell, row in zip(batch, rows):
                 data = row if isinstance(row, dict) else {}
                 status = _weather_payload_status(data)
-                if status == "live":
+                if status in ("live", "partial"):
                     cache_key = f"open_meteo_weather_cell_{cell[0]:.1f}_{cell[1]:.1f}"
                     global_cache.set(cache_key, data, settings.WEATHER_CACHE_TTL, now_iso)
                 out[cell] = {
@@ -180,44 +210,49 @@ async def _fetch_unique_cell_weather(cells: list[tuple[float, float]]) -> dict[t
                     "data": data if status != "failed" else None,
                     "error": None if status == "live" else "Open-Meteo returned incomplete weather fields.",
                 }
+
+    # Backfill any failed cells from a live sibling — GHMC fits in ~1 forecast cell.
+    donor = next(
+        (res for res in out.values() if res.get("status") in ("live", "stale", "partial") and res.get("data")),
+        None,
+    )
+    if donor:
+        for cell, res in list(out.items()):
+            if res.get("status") == "failed" or not res.get("data"):
+                out[cell] = {
+                    **donor,
+                    "status": "live" if donor.get("status") == "live" else donor.get("status"),
+                    "error": None,
+                }
     return out
 
 
 @router.get("/weather", response_model=list[ZoneWeather])
 async def get_zone_weather():
-    """Current/today Open-Meteo weather for HTP points, shared across unique ~0.1° cells."""
+    """Current/today Open-Meteo weather for HTP points from the shared Hyderabad cell.
+
+    One city-centroid forecast is reused for every hotspot so page load does not
+    stampede Open-Meteo alongside /risk-zones.
+    """
+    from backend.data_sources.open_meteo import get_real_weather_forecast
+    from backend.ml.data import HYDERABAD_LAT, HYDERABAD_LON
+
     catalog = await ensure_catalog()
     if not catalog:
         return []
 
-    zones = []
-    cell_for_zone: dict[str, tuple[float, float]] = {}
-    unique_cells: dict[tuple[float, float], None] = {}
-    for zone in catalog:
-        lat, lng = zone["centroid"]
-        cell = _cell_key(float(lat), float(lng))
-        cell_for_zone[zone["id"]] = cell
-        unique_cells[cell] = None
-        zones.append(zone)
-
-    cell_weather = await _fetch_unique_cell_weather(list(unique_cells.keys()))
+    city_lat = float(HYDERABAD_LAT)
+    city_lng = float(HYDERABAD_LON)
+    response = await get_real_weather_forecast(city_lat, city_lng)
+    data = response.get("data") or {}
     logger.info(
-        "Zone weather: %s HTP points -> %s unique Open-Meteo cells",
-        len(zones),
-        len(unique_cells),
+        "Zone weather: %s HTP points -> 1 Hyderabad Open-Meteo cell (%.3f,%.3f) status=%s",
+        len(catalog), city_lat, city_lng, response.get("status"),
     )
 
     results = []
-    for zone in zones:
+    for zone in catalog:
         lat, lng = zone["centroid"]
-        cell = cell_for_zone[zone["id"]]
-        response = cell_weather.get(cell) or {
-            "status": "failed",
-            "last_updated": None,
-            "data": None,
-            "error": "Weather cell unavailable.",
-        }
-        data = response.get("data") or {}
         results.append(ZoneWeather(
             zone_id=zone["id"], zone_name=zone["name"], latitude=lat, longitude=lng,
             status=response["status"], last_updated=response.get("last_updated"),

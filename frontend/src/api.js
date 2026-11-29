@@ -181,9 +181,11 @@ export async function runAgent(agentId, confirmGoogleProcessing, language = 'en'
   const endpoint = agentId === 'predict' && hasHistoryDates
     ? '/agents/predict/run'
     : `/agents/run/${agentId}`;
-  const approval = agentId === 'predict'
-    ? { confirm_groq_processing: confirmGoogleProcessing }
-    : { confirm_google_processing: confirmGoogleProcessing };
+  // Either provider may answer (the backend falls back), so send both confirmations.
+  const approval = {
+    confirm_google_processing: confirmGoogleProcessing,
+    confirm_groq_processing: confirmGoogleProcessing,
+  };
   const res = await apiFetch(endpoint, {
     method: 'POST',
     body: JSON.stringify({ ...approval, language, ...inputs })
@@ -217,6 +219,7 @@ export async function runAllAgents({
   if (inputs.lat != null) params.set('lat', String(inputs.lat));
   if (inputs.lng != null) params.set('lng', String(inputs.lng));
   if (inputs.replay_date) params.set('replay_date', inputs.replay_date);
+  if (inputs.provider) params.set('provider', inputs.provider);
 
   const headers = {};
   const token = getStoredToken();
@@ -281,6 +284,7 @@ export async function runAllAgents({
         lat: inputs.lat ?? null,
         lng: inputs.lng ?? null,
         replay_date: inputs.replay_date || null,
+        provider: inputs.provider || 'auto',
       }),
     });
     const payload = await res.json().catch(() => ({}));

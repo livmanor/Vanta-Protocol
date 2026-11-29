@@ -27,6 +27,12 @@ from backend.models import (
 
 logger = logging.getLogger("vanta.risk_engine")
 
+# Short shared snapshot so page-load (risk-zones + hazards + triage) does not
+# stampede Open-Elevation / Open-Meteo in parallel.
+_RISK_ZONE_CACHE_TTL = 60
+_risk_zone_lock = asyncio.Lock()
+_risk_zone_inflight: Dict[bool, asyncio.Future] = {}
+
 # IMD rainfall categories (national standard, not locally calibrated)
 _RAIN_THRESHOLDS = [
     (204.4, 5, "Extremely Heavy Rain"),
@@ -595,112 +601,121 @@ REAL_ZONES_METADATA: List[Any] = []  # deprecated alias kept for import compat
 
 
 async def compute_real_risk_zones(include_rule_score: bool = True) -> List[RiskZone]:
-    """HTP hotspot zones. Weather sampled at city centroid (rate-limit workaround).
+    """HTP hotspot zones with a short shared cache to absorb concurrent page loads."""
+    from backend.cache import global_cache as _gc
 
-    All HTP points share the same Open-Meteo sample. The why_this field discloses
-    this explicitly. Wind is excluded from the flood level.
+    cache_key = f"htp_risk_zones_v1_{'scored' if include_rule_score else 'raw'}"
+    cached = _gc.get(cache_key)
+    if cached and not cached[2]:
+        return cached[0]
+
+    async with _risk_zone_lock:
+        existing = _risk_zone_inflight.get(include_rule_score)
+        if existing is not None:
+            waiter = existing
+        else:
+            loop = asyncio.get_running_loop()
+            waiter = loop.create_future()
+            _risk_zone_inflight[include_rule_score] = waiter
+
+            async def _run() -> List[RiskZone]:
+                try:
+                    zones = await _compute_real_risk_zones_uncached(include_rule_score)
+                    # Never pin a failed weather snapshot — that locks Data status: partial.
+                    weather_ok = zones and all(
+                        (z.explanation and z.explanation.weather_status in ("live", "stale"))
+                        for z in zones
+                    )
+                    if weather_ok:
+                        _gc.set(cache_key, zones, _RISK_ZONE_CACHE_TTL, _now_iso())
+                    return zones
+                finally:
+                    _risk_zone_inflight.pop(include_rule_score, None)
+
+            async def _complete() -> None:
+                try:
+                    waiter.set_result(await _run())
+                except Exception as exc:
+                    if not waiter.done():
+                        waiter.set_exception(exc)
+
+            asyncio.create_task(_complete())
+
+    return await asyncio.shield(waiter)
+
+
+async def _compute_real_risk_zones_uncached(include_rule_score: bool = True) -> List[RiskZone]:
+    """HTP hotspot zones. Weather sampled per unique Open-Meteo cell.
+
+    Wind is excluded from the flood level.
     """
     from backend.data_sources.htp_waterlogging import ensure_catalog, get_hotspot_catalog
-    ml_p_heavy = await get_ml_p_heavy()
     from backend.data_sources.open_meteo import (
         get_real_river_discharge,
         get_real_weather_forecast,
         sum_hourly_precipitation_last_48h,
         today_daily_value,
     )
-    from backend.data_sources.elevation import get_real_elevations
 
     catalog = await ensure_catalog()
     now_iso = _now_iso()
     if not catalog:
         return []
 
-    coords = [zone["centroid"] for zone in catalog]
-
-    # ── Per-cell weather for HTP hotspots ──────────────────────────────────────
-    # Open-Meteo ~0.1° cells: deduplicate HTP points that share a weather cell
-    # so we only issue O(unique-cells) requests, not O(60+) requests.
-    # Cache key: rounded to 2 decimal places ≈ 1 km unique grid cell resolution.
-    _cell_key = lambda lat, lng: (round(lat, 2), round(lng, 2))
-    unique_cells: Dict[tuple, None] = {}
-    for zone_meta in catalog:
-        c_lat, c_lng = zone_meta["centroid"]
-        unique_cells[_cell_key(c_lat, c_lng)] = None
-
-    _weather_semaphore_local = asyncio.Semaphore(3)  # limit concurrent OM calls
-
-    async def _fetch_weather_for_cell(lat: float, lng: float) -> dict:
-        cache_key = f"htp_cell_wx_{lat:.2f}_{lng:.2f}"
-        from backend.cache import global_cache as _gc
-        cached = _gc.get(cache_key)
-        if cached and not cached[2]:
-            return cached[0]
-        async with _weather_semaphore_local:
-            try:
-                res = await get_real_weather_forecast(lat, lng)
-                _gc.set(cache_key, res, settings.WEATHER_CACHE_TTL,
-                        datetime.now(timezone.utc).isoformat())
-                return res
-            except Exception as exc:
-                logger.warning("HTP per-cell weather failed for %.3f,%.3f: %s", lat, lng, exc)
-                if cached:
-                    return {**cached[0], "status": "stale"}
-                return {"data": {}, "status": "failed", "last_updated": None}
-
-    cell_weather_results = await asyncio.gather(
-        *[_fetch_weather_for_cell(lat, lng) for lat, lng in unique_cells],
+    # One Hyderabad Open-Meteo sample for all HTP points (rate-limit safe).
+    # Use the ML training cell so risk-zones and the heavy-rain advisory share
+    # the same Open-Meteo cache key family when possible.
+    from backend.ml.data import HYDERABAD_LAT, HYDERABAD_LON
+    city_lat = float(HYDERABAD_LAT)
+    city_lng = float(HYDERABAD_LON)
+    wx_res, flood_res = await asyncio.gather(
+        get_real_weather_forecast(city_lat, city_lng),
+        get_real_river_discharge(city_lat, city_lng),
         return_exceptions=True,
     )
-    cell_weather_map: Dict[tuple, dict] = {}
-    for key, res in zip(unique_cells.keys(), cell_weather_results):
-        cell_weather_map[key] = (
-            {"data": {}, "status": "failed", "last_updated": None}
-            if isinstance(res, Exception) else res
-        )
-
-    elevation_res, flood_res = await asyncio.gather(
-        get_real_elevations(coords),
-        get_real_river_discharge(float(settings.DEFAULT_LAT), float(settings.DEFAULT_LNG)),
-        return_exceptions=True,
-    )
-
-    if isinstance(elevation_res, Exception):
-        elevation_res = {"data": [], "status": "failed"}
+    # ML advisory is optional — fetch only after weather so a 429 there does not
+    # block the hotspot list or burn the shared Open-Meteo budget first.
+    ml_p_heavy = None
+    if not isinstance(wx_res, Exception) and (wx_res or {}).get("status") in ("live", "stale", "partial"):
+        ml_p_heavy = await get_ml_p_heavy()
+    if isinstance(wx_res, Exception):
+        logger.warning("HTP city weather failed: %s", wx_res)
+        wx_res = {"data": {}, "status": "failed", "last_updated": None}
     if isinstance(flood_res, Exception):
         flood_res = {"data": {}, "status": "failed", "last_updated": None}
 
-    elevations = elevation_res.get("data") or []
+    wx_data = wx_res.get("data") or {}
+    elev_m = None
+    elev_source = None
+    wx_elev = wx_data.get("elevation")
+    if isinstance(wx_elev, (int, float)) and not isinstance(wx_elev, bool):
+        elev_m = float(wx_elev)
+        elev_source = "Open-Meteo Weather API"
+
     flood_data = flood_res.get("data") or {}
     river_daily = flood_data.get("daily", {}).get("river_discharge", [None])
     river_discharge = river_daily[0] if river_daily and river_daily[0] is not None else None
 
+    rainfall_24h = today_daily_value(wx_data, "precipitation_sum")
+    rainfall_48h = sum_hourly_precipitation_last_48h(wx_data)
+    precip_prob_max = today_daily_value(wx_data, "precipitation_probability_max")
+    wind_max = today_daily_value(wx_data, "wind_speed_10m_max")
+    temperature_max = today_daily_value(wx_data, "temperature_2m_max")
+    apparent_max = today_daily_value(wx_data, "apparent_temperature_max")
+    weather_note = (
+        f"Weather sampled at the Hyderabad Open-Meteo cell "
+        f"({city_lat:.3f},{city_lng:.3f}), status: {wx_res.get('status')}. "
+        "Same reading applied to every HTP hotspot. "
+        "Wind excluded from flood score (see separate cyclone assessment)."
+    )
+
     risk_zones: List[RiskZone] = []
-    for i, zone_meta in enumerate(catalog):
+    for zone_meta in catalog:
         c_lat, c_lng = zone_meta["centroid"]
-        elev_m = None
-        if i < len(elevations) and elevations[i]:
-            elev_m = elevations[i].get("elevation")
 
         severity = (zone_meta.get("htp_severity") or zone_meta.get("source_severity") or "major").lower()
         zone_label = zone_meta.get("htp_zone") or "GHMC"
         area_label = zone_meta.get("htp_area") or ""
-
-        # Use this cell's own weather reading
-        wx_res = cell_weather_map.get(_cell_key(c_lat, c_lng),
-                                      {"data": {}, "status": "failed", "last_updated": None})
-        wx_data = wx_res.get("data") or {}
-        rainfall_24h = today_daily_value(wx_data, "precipitation_sum")
-        rainfall_48h = sum_hourly_precipitation_last_48h(wx_data)
-        precip_prob_max = today_daily_value(wx_data, "precipitation_probability_max")
-        wind_max = today_daily_value(wx_data, "wind_speed_10m_max")
-        temperature_max = today_daily_value(wx_data, "temperature_2m_max")
-        apparent_max = today_daily_value(wx_data, "apparent_temperature_max")
-
-        weather_note = (
-            f"Weather fetched at this point's Open-Meteo cell "
-            f"({c_lat:.2f},{c_lng:.2f}), status: {wx_res.get('status')}. "
-            "Wind excluded from flood score (see separate cyclone assessment)."
-        )
 
         if include_rule_score:
             risk_level, explanation = calculate_zone_risk(
@@ -749,8 +764,8 @@ async def compute_real_risk_zones(include_rule_score: bool = True) -> List[RiskZ
             )
 
         sources = ["Open-Meteo Weather API", "Open-Meteo GloFAS Flood API"]
-        if elev_m is not None:
-            sources.append("Open-Elevation API")
+        if elev_source and elev_source not in sources:
+            sources.append(elev_source)
         if zone_meta["historical_flood_prone"]:
             as_of = zone_meta.get("list_as_of") or "live"
             sources.append(f"Hyderabad Traffic Police waterlogging points ({as_of})")

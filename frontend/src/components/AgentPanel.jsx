@@ -152,6 +152,9 @@ export default function AgentPanel({
   const [sequenceBusy, setSequenceBusy] = useState(false);
   const [predictSnapshot, setPredictSnapshot] = useState(null);
   const [prepareSnapshot, setPrepareSnapshot] = useState(null);
+  const [provider, setProvider] = useState('auto');
+  const providers = status?.providers || [];
+  const anyProvider = providers.length > 0 || status?.groq_configured || status?.configured;
 
   const selectedResult = results[selected];
   const current = agents[selected];
@@ -166,6 +169,7 @@ export default function AgentPanel({
     const inputs = {};
     if (historyQuery.trim()) inputs.officer_query = historyQuery.trim();
     if (areaQuery.trim()) inputs.area_query = areaQuery.trim();
+    inputs.provider = provider;
     return inputs;
   };
 
@@ -179,8 +183,7 @@ export default function AgentPanel({
 
   const handleTriggerRun = (agentId = selected) => {
     if (sequenceActive) return;
-    const configured = agentId === 'predict' ? status?.groq_configured : status?.configured;
-    if (!configured) return;
+    if (!anyProvider) return;
     onRun(agentId, true, language, buildInputs());
   };
 
@@ -260,8 +263,7 @@ export default function AgentPanel({
 
   const canStartSequence = Boolean(
     historyQuery.trim() &&
-    status?.groq_configured &&
-    status?.configured &&
+    anyProvider &&
     !anyRunning &&
     !sequenceActive
   );
@@ -269,7 +271,7 @@ export default function AgentPanel({
   const getStartDisabledReason = () => {
     if (sequenceActive) return sequenceGate ? 'Waiting for officer approval before the next agent.' : 'Sequence in progress…';
     if (!historyQuery.trim()) return 'Enter an incident instruction';
-    if (!status?.groq_configured || !status?.configured) return 'AI models not fully configured.';
+    if (!anyProvider) return 'No AI provider configured. Set GEMINI_API_KEY or GROQ_API_KEY in backend .env.';
     return '';
   };
 
@@ -313,6 +315,15 @@ export default function AgentPanel({
             {SUGGESTION_CHIPS.map(chip => <button key={chip} type="button" onClick={() => handleChipClick(chip)} disabled={sequenceActive} className="h-7 rounded-[6px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] text-[#475569] hover:bg-[#F8FAFC] disabled:opacity-50">{chip}</button>)}
           </div>
         </div>
+
+        <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569] md:w-1/2">
+          AI provider
+          <select value={provider} onChange={(event) => setProvider(event.target.value)} className="vp-input" disabled={sequenceActive}>
+            <option value="auto">Auto (Predict: Groq, Prepare/Respond: Gemini, with fallback)</option>
+            <option value="gemini" disabled={providers.length > 0 && !providers.includes('gemini')}>Google Gemini first{providers.includes('gemini') || status?.configured ? '' : ' (not configured)'}</option>
+            <option value="groq" disabled={providers.length > 0 && !providers.includes('groq')}>Groq first{providers.includes('groq') || status?.groq_configured ? '' : ' (not configured)'}</option>
+          </select>
+        </label>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
           <div className="text-[12px] text-[#64748B]">
@@ -381,7 +392,7 @@ export default function AgentPanel({
           const Icon = item.icon;
           const state = agentCardStatus(id, loadingAgents, results, errors, sequenceGate);
           const active = selected === id;
-          const configured = id === 'predict' ? status?.groq_configured : status?.configured;
+          const configured = anyProvider;
           return (
             <div
               key={id}
@@ -511,6 +522,16 @@ export default function AgentPanel({
                   <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                     {(selectedResult.predict?.zone_assessments || []).map((item) => {
                       const badge = levelBadge(item.level);
+                      const area = (selectedResult.analysis_areas || []).find((row) => row.zone_id === item.zone_id);
+                      const hist = (selectedResult.recent_rain_impacts?.zones || []).find((row) => row.zone_id === item.zone_id);
+                      const metricBits = [
+                        area?.forecast_precipitation_mm != null ? `Forecast ${area.forecast_precipitation_mm} mm` : null,
+                        area?.past_48h_precipitation_mm != null ? `Past 48h ${area.past_48h_precipitation_mm} mm` : null,
+                        hist?.event_precipitation_total_mm != null ? `History window ${hist.event_precipitation_total_mm} mm` : null,
+                        area?.elevation_m != null ? `Elev ${Math.round(area.elevation_m)} m` : null,
+                        area?.river_discharge_m3s != null ? `River ${area.river_discharge_m3s} m³/s` : null,
+                        area?.htp_area ? `HTP ${area.htp_area}` : null,
+                      ].filter(Boolean);
                       return (
                         <div key={item.zone_id} className="py-3 flex flex-col gap-1">
                           <div className="flex items-center justify-between">
@@ -522,6 +543,9 @@ export default function AgentPanel({
                               {assessmentLabels[item.level] || item.level}
                             </span>
                           </div>
+                          {metricBits.length > 0 && (
+                            <div className="text-[12px] text-[#64748B]">{metricBits.join(' · ')}</div>
+                          )}
                           <p className="text-[14px] text-[#475569]">{item.evidence}</p>
                           <div className="text-[12px] text-[#09090B]">
                             Officer check: {item.officer_check}

@@ -76,9 +76,11 @@ class PrepareAgentOutput(BaseModel):
 
 
 class SmsDraft(BaseModel):
-    en: str = Field(max_length=320)
-    hi: str = Field(max_length=320)
-    te: str = Field(max_length=320)
+    # No hard max_length: a slightly long Telugu/Hindi draft used to fail validation and kill the whole Respond run.
+    # The workflow trims each draft to 320 characters afterwards.
+    en: str = Field(description="Aim for under 160 characters")
+    hi: str = Field(description="Aim for under 160 characters")
+    te: str = Field(description="Aim for under 160 characters")
 
 
 class ResponsePriority(BaseModel):

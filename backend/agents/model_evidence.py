@@ -30,7 +30,13 @@ MODEL_EVIDENCE_RULE = (
     "The heat model is an ERA5 heat-stress score, not an IMD heat-wave declaration. "
     "The cyclone model is not scored unless the IBTrACS ACTIVE feed has a North Indian Ocean fix with a real latitude, longitude, and wind below 34 kt. "
     "If mode is replay, call it a historical read-only replay, cite predicted and actual values separately, and cite location_scope. "
-    "If location_scope is extrapolated or confidence is low, say the weights were fit only at the Hyderabad training cell."
+    "If location_scope is extrapolated or confidence is low, say the weights were fit only at the Hyderabad training cell. "
+    "SCOPE RULES: (1) Coverage is Greater Hyderabad only. If the officer asks about another city or region, such as Vijayawada, say it is outside the supported range and do not reuse Hyderabad numbers for it. "
+    "(2) Never give an exact count of houses, buildings, people, vehicles or casualties affected; say the system cannot estimate that and describe only the supplied hazard evidence. "
+    "(3) Nothing here is an official IMD, NDMA or state warning; never present a model output or an advisory as one. "
+    "(4) The models forecast the next day (a replay date is historical). For a date further ahead than the supplied forecast, such as a date in 2027, say it is beyond the forecast horizon and give no number. "
+    "(5) If the officer names a hazard that no supplied model or source covers (fire, chemical leak, building collapse and so on), say no connected data source or model covers it, treat the officer's description as an unverified report, and give only verification checks and general readiness steps. "
+    "(6) When asked why a risk level was given, name the exact supplied values and sources you used."
 )
 
 

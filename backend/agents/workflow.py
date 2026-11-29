@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 from backend.agents.gemini import generate_structured, model_used, AgentProviderError
 from backend.agents.groq import generate_structured as generate_groq_structured
+from backend.agents.llm import generate_with_provider
 from backend.agents.model_evidence import MODEL_EVIDENCE_RULE, collect_model_forecasts
 from backend.agents.predict_prompt import predict_system_instruction
 from backend.agents.schemas import HistoryQueryIntent, PredictAgentOutput, PrepareAgentOutput, RespondAgentOutput
@@ -32,6 +33,11 @@ import aiosqlite
 from backend.agents.schemas import OperationsCalendar
 
 logger = logging.getLogger("vanta.agents.workflow")
+
+
+def _aware(value: datetime) -> datetime:
+    """LLMs often return times without an offset; treat those as UTC so comparisons never raise."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _forecasts_from_previous(previous: Dict[str, Any] | None) -> Dict[str, Any] | None:
@@ -228,8 +234,9 @@ async def _collect_recent_rain_impacts(
     """Join archive rainfall with locally logged reports for the selected event window."""
     if not (start_date and end_date):
         local_today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
-        start_date = (local_today - timedelta(days=6)).isoformat()
-        end_date = local_today.isoformat()
+        # Archive history ends yesterday; including today makes Open-Meteo return 400.
+        end_date = (local_today - timedelta(days=1)).isoformat()
+        start_date = (local_today - timedelta(days=7)).isoformat()
     history_metadata = []
     for zone in zones:
         if zone_id and zone.id != zone_id:
@@ -440,15 +447,46 @@ class PredictAgent:
         lat: float | None = None,
         lng: float | None = None,
         on_date: str | None = None,
+        provider: str | None = None,
     ) -> PredictAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
         forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=on_date)
+        observations = [_predict_zone_context(zone, source_status.get(zone.id, {})) for zone in focus_zones]
+        metric_keys = (
+            "forecast_precipitation_mm",
+            "estimated_past_48h_precipitation_mm",
+            "precipitation_probability_percent",
+            "river_discharge_m3s",
+        )
+        shared = {}
+        for key in metric_keys:
+            values = {
+                (obs.get("observed_forecast_metrics") or {}).get(key)
+                for obs in observations
+            }
+            if len(values) == 1:
+                shared[key] = next(iter(values))
+        history_totals = {
+            item.get("event_precipitation_total_mm")
+            for item in (recent_rain_impacts.get("zones") or [])
+            if item.get("zone_id") in allowed_ids
+        }
         context = json.dumps({
-            "current_zone_observations": [_predict_zone_context(zone, source_status.get(zone.id, {})) for zone in focus_zones],
+            "current_zone_observations": observations,
             "officer_history_question": officer_query,
             "selected_historical_rain_event_and_logged_impacts": slim_rain_impacts(recent_rain_impacts, allowed_ids),
             "trained_model_forecasts": forecasts,
+            "observation_similarity": {
+                "shared_forecast_metrics": shared,
+                "shared_history_total_mm": next(iter(history_totals)) if len(history_totals) == 1 else None,
+                "note": (
+                    "Several focus zones share the same forecast/history numbers below. "
+                    "State that shared condition once; do not invent per-zone differences."
+                    if shared or len(history_totals) <= 1
+                    else "Zones have differing rainfall or impact numbers; cite those differences."
+                ),
+            },
             "focus_selection": {
                 "supplied_zone_count": len(zones),
                 "analyzed_zone_count": len(focus_zones),
@@ -457,23 +495,9 @@ class PredictAgent:
         }, ensure_ascii=False)
         system_instruction = predict_system_instruction(language)
 
-        # Try Groq first; fall back to Gemini if Groq is unavailable or misconfigured
-        from backend.agents.groq import is_configured as is_groq_configured
-        from backend.agents.gemini import is_configured as is_gemini_configured
-        provider_used = "Groq"
-        try:
-            if not is_groq_configured():
-                raise AgentProviderError("Groq not configured — using Gemini fallback.")
-            output = await generate_groq_structured(system_instruction, context, PredictAgentOutput)
-        except AgentProviderError as groq_exc:
-            logger.warning("PredictAgent Groq call failed (%s); falling back to Gemini.", groq_exc)
-            if not is_gemini_configured():
-                raise AgentProviderError(
-                    "PredictAgent: Groq unavailable and Gemini is not configured. "
-                    "Set GROQ_API_KEY or GEMINI_API_KEY in backend .env."
-                ) from groq_exc
-            output = await generate_structured(system_instruction, context, PredictAgentOutput)
-            provider_used = "Gemini (Groq fallback)"
+        output, provider_used = await generate_with_provider(
+            "predict", provider, system_instruction, context, PredictAgentOutput,
+        )
 
         output.focus_zones = [item for item in output.focus_zones if item.zone_id in allowed_ids][:3]
         output.zone_assessments = [item for item in output.zone_assessments if item.zone_id in allowed_ids][:AGENT_ZONE_LIMIT]
@@ -519,6 +543,7 @@ class PrepareAgent:
         lat: float | None = None,
         lng: float | None = None,
         on_date: str | None = None,
+        provider: str | None = None,
     ) -> PrepareAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
@@ -565,7 +590,9 @@ class PrepareAgent:
             },
             ensure_ascii=False,
         )
-        output = await generate_structured(
+        output, provider_used = await generate_with_provider(
+            "prepare",
+            provider,
             system_instruction=(
                 "You are Vanta's Prepare analyst. Prepare officers for the supplied upcoming forecast/disaster by reviewing the forecast, trained_model_forecasts, the most recent observed rain impacts, and existing deterministic unit-to-zone "
                 f"recommendations using only the supplied facts. {MODEL_EVIDENCE_RULE} Provide concrete pre-event readiness actions (such as verifying the affected area's accessible routes, checking that registered units are available, or validating a recorded road closure) only when supported by the supplied evidence; each action must cite its basis and include an officer verification step. Do not invent units, capabilities, "
@@ -580,6 +607,7 @@ class PrepareAgent:
             context=context,
             schema=PrepareAgentOutput,
         )
+        output.__dict__["_provider_used"] = provider_used
         output.zone_notes = [
             item for item in output.zone_notes
             if item.zone_id in allowed_ids
@@ -600,6 +628,7 @@ class RespondAgent:
         lat: float | None = None,
         lng: float | None = None,
         on_date: str | None = None,
+        provider: str | None = None,
     ) -> RespondAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
@@ -616,7 +645,9 @@ class RespondAgent:
             "analyzed_zone_count": len(focus_zones),
         }
         context = json.dumps(operational_context, ensure_ascii=False)
-        output = await generate_structured(
+        output, provider_used = await generate_with_provider(
+            "respond",
+            provider,
             system_instruction=(
                 "You are Vanta's Respond agent. Your separate goal is to help the control-room officer assess current active incidents and coordinate a safe, timely response. "
                 f"Use trained_model_forecasts when it is present. {MODEL_EVIDENCE_RULE} "
@@ -630,7 +661,10 @@ class RespondAgent:
             context=context,
             schema=RespondAgentOutput,
         )
+        output.__dict__["_provider_used"] = provider_used
         output.priorities = [item for item in output.priorities if not item.zone_id or item.zone_id in allowed_ids][:6]
+        for lang_code in ("en", "hi", "te"):
+            setattr(output.sms_draft, lang_code, getattr(output.sms_draft, lang_code)[:320])
         output.immediate_checks = output.immediate_checks[:8]
         output.data_gaps = output.data_gaps[:8]
         return output
@@ -778,6 +812,7 @@ async def run_predict_agent(
     lat: float | None = None,
     lng: float | None = None,
     replay_date: str | None = None,
+    provider: str | None = None,
 ) -> Dict[str, Any]:
     # A caller-supplied range wins. Otherwise read a period from the officer's
     # question. If no period is stated, use the documented rolling seven-day
@@ -803,8 +838,8 @@ async def run_predict_agent(
     elif not window_basis:
         window_basis = "default_recent_history"
     if window_basis == "default_recent_history":
-        event_end = ist_now.isoformat()
-        event_start = (ist_now - timedelta(days=6)).isoformat()
+        event_end = (ist_now - timedelta(days=1)).isoformat()
+        event_start = (ist_now - timedelta(days=7)).isoformat()
     zones, source_status, recent_rain_impacts = await _weather_and_history(
         event_start,
         event_end,
@@ -825,13 +860,28 @@ async def run_predict_agent(
     forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=replay_date)
     prediction = await PredictAgent().run(
         zones, source_status, recent_rain_impacts, language, officer_query, model_forecasts=forecasts,
+        provider=provider,
     )
     predict_provider = prediction.__dict__.get("_provider_used", settings.GROQ_MODEL)
     attached = prediction.__dict__.get("_model_forecasts") or forecasts
     return {
         "status": "complete", "agent": "predict", "provider": predict_provider, "model": predict_provider,
         "generated_at": datetime.now(timezone.utc).isoformat(), "risk_zone_count": len(zones),
-        "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
+        "analysis_areas": [
+            {
+                "zone_id": zone.id,
+                "zone_name": zone.name,
+                "htp_area": (catalog_by_id().get(zone.id) or {}).get("htp_area"),
+                "htp_severity": (catalog_by_id().get(zone.id) or {}).get("htp_severity")
+                or (catalog_by_id().get(zone.id) or {}).get("source_severity"),
+                "forecast_precipitation_mm": zone.explanation.rainfall_24h_mm if zone.explanation else None,
+                "past_48h_precipitation_mm": zone.explanation.rainfall_48h_mm if zone.explanation else None,
+                "precipitation_probability_percent": zone.explanation.max_precipitation_probability if zone.explanation else None,
+                "elevation_m": zone.explanation.mean_elevation_m if zone.explanation else None,
+                "river_discharge_m3s": zone.explanation.river_discharge_m3s if zone.explanation else None,
+            }
+            for zone in zones
+        ],
         "history_selection": {
             "query": officer_query,
             "area": area_query,
@@ -846,7 +896,7 @@ async def run_predict_agent(
     }
 
 
-async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
+async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None, provider: str | None = None) -> Dict[str, Any]:
     zones, source_status, recent_rain_impacts = await _weather_and_history(event_start, event_end, area_query=area_query)
     units, roads, facilities = await asyncio.gather(fetch_units(), fetch_blocked_roads(), get_real_shelters_and_stations())
     suggestions = generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
@@ -868,11 +918,14 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         previous_agent_output, road_records, known_shelters, window, unit_availability,
         {key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
         model_forecasts=forecasts,
+        provider=provider,
     )
     calendar = preparation.operations_calendar
     calendar.valid_from = now
     calendar.valid_until = now + timedelta(hours=72)
-    calendar.events = [event for event in calendar.events if event.start < event.end and calendar.valid_from <= event.start <= event.valid_until <= calendar.valid_until]
+    for event in calendar.events:
+        event.start, event.end = _aware(event.start), _aware(event.end)
+    calendar.events = [event for event in calendar.events if event.start < event.end and calendar.valid_from <= event.start <= event.end <= calendar.valid_until]
     for event in calendar.events:
         event.status = "planned"
         event.assigned_unit = None
@@ -887,7 +940,7 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
             )
         await db.commit()
     return {
-        "status": "complete", "agent": "prepare", "provider": "Google Gemini", "model": model_used(),
+        "status": "complete", "agent": "prepare", "provider": preparation.__dict__.get("_provider_used", "unknown"), "model": preparation.__dict__.get("_provider_used", "unknown"),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "risk_zone_count": len(zones), "available_unit_count": sum(1 for unit in units if unit.status == "available"),
         "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
@@ -958,7 +1011,7 @@ async def _contact_counts() -> Dict[str, Any]:
     return {"total": sum(row["count"] for row in rows), "by_group_and_area": [dict(row) for row in rows]}
 
 
-async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
+async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None, provider: str | None = None) -> Dict[str, Any]:
     zones, source_status, _ = await _weather_and_history(area_query=area_query)
     operational_context = await _collect_respond_context(zones, source_status)
     forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
@@ -967,9 +1020,9 @@ async def run_respond_agent(language: str = "en", officer_query: str | None = No
     operational_context["trained_model_forecasts"] = forecasts
     operational_context["sms_helpline_placeholder"] = settings.SMS_HELPLINE
     operational_context["sms_recipient_counts"] = await _contact_counts()
-    response = await RespondAgent().run(zones, operational_context, language, officer_query, model_forecasts=forecasts)
+    response = await RespondAgent().run(zones, operational_context, language, officer_query, model_forecasts=forecasts, provider=provider)
     return {
-        "status": "complete", "agent": "respond", "provider": "Google Gemini", "model": model_used(),
+        "status": "complete", "agent": "respond", "provider": response.__dict__.get("_provider_used", "unknown"), "model": response.__dict__.get("_provider_used", "unknown"),
         "generated_at": datetime.now(timezone.utc).isoformat(), "risk_zone_count": len(zones),
         "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
         "model_forecasts": forecasts,
@@ -1021,6 +1074,8 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
     calendar = preparation.operations_calendar
     calendar.valid_from = now
     calendar.valid_until = now + timedelta(hours=72)
+    for event in calendar.events:
+        event.start, event.end = _aware(event.start), _aware(event.end)
     calendar.events = [event for event in calendar.events if event.start < event.end and now <= event.start <= event.end <= calendar.valid_until]
     for event in calendar.events:
         event.status = "planned"
@@ -1031,10 +1086,11 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         await db.commit()
 
     predict_provider = prediction.__dict__.get("_provider_used", settings.GROQ_MODEL)
+    prepare_provider = preparation.__dict__.get("_provider_used", "unknown")
     return {
         "status": "complete",
-        "provider": f"{predict_provider} + Google Gemini",
-        "model": {"predict": predict_provider, "prepare": model_used()},
+        "provider": f"{predict_provider} + {prepare_provider}",
+        "model": {"predict": predict_provider, "prepare": prepare_provider},
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "risk_zone_count": len(predict_zones),
         "available_unit_count": sum(1 for unit in units if unit.status == "available"),

@@ -36,12 +36,15 @@ class Settings(BaseSettings):
     OSM_CACHE_TTL: int = 3600
 
     GEMINI_API_KEY: Optional[SecretStr] = None
-    # gemini-2.5-flash still answers today; Google documents a reroute on 2026-12-01.
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    # Prefer lite Flash models that support structured JSON for new AI Studio keys.
+    # gemini-2.5-flash-lite returns 404 for new projects; gemini-3.6/3.5-flash often 503 under load.
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     # Comma-separated fallbacks tried after the primary model (empty body, schema mismatch, 429/5xx).
-    GEMINI_FALLBACK_MODELS: str = "gemini-2.0-flash,gemini-flash-latest"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.1-flash-lite,gemini-flash-lite-latest"
     GROQ_API_KEY: Optional[SecretStr] = None
     GROQ_MODEL: str = "openai/gpt-oss-20b"
+    # Keep modest so large Prepare/Respond prompts stay under Groq free-tier request limits.
+    GROQ_MAX_COMPLETION_TOKENS: int = 4096
 
     SMS_PROVIDER: str = "twilio"
     SMS_TEST_MODE: bool = True

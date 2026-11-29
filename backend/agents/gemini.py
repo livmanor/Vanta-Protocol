@@ -84,7 +84,6 @@ async def generate_structured(system_instruction: str, context: str, schema: Typ
                         contents=context,
                         config=types.GenerateContentConfig(
                             system_instruction=system_instruction,
-                            temperature=0.2,
                             max_output_tokens=8192,
                             response_mime_type="application/json",
                             response_json_schema=schema.model_json_schema(),
@@ -163,7 +162,9 @@ async def generate_structured(system_instruction: str, context: str, schema: Typ
                         logger.info("Trying Gemini fallback %s after HTTP 404.", models[index + 1])
                         continue
                     raise AgentProviderError(
-                        "Gemini model %s was not found for this project (HTTP 404)." % model
+                        "None of the Gemini models in the chain (%s) are available to this API key (HTTP 404). "
+                        "Tried: %s. List the models your key can use and set GEMINI_MODEL in .env."
+                        % (", ".join(models), "; ".join(failures))
                     ) from exc
                 if status_code == 400:
                     raise AgentProviderError(

@@ -399,7 +399,17 @@ export default function App() {
 
   const assessedRisks = riskZones.map(z => z.risk_level).filter(level => Number.isFinite(level));
   const maxRisk = assessedRisks.length ? Math.max(...assessedRisks) : null;
-  const allWeatherLive = riskZones.length > 0 && riskZones.every(zone => zone.explanation?.weather_status === 'live');
+  const weatherStatuses = riskZones.map(zone => zone.explanation?.weather_status).filter(Boolean);
+  const allWeatherHealthy = riskZones.length > 0 && weatherStatuses.length === riskZones.length
+    && weatherStatuses.every(status => status === 'live' || status === 'stale');
+  const allWeatherLive = allWeatherHealthy && weatherStatuses.every(status => status === 'live');
+  const weatherStatusLabel = !riskZones.length || !weatherStatuses.length
+    ? 'Data status: partial'
+    : allWeatherLive
+      ? 'Active system'
+      : allWeatherHealthy
+        ? 'Cached weather'
+        : 'Data status: partial';
   const alertTone = maxRisk === null ? { dot: '#D97706', label: 'Data unavailable' } :
     maxRisk >= 4 ? { dot: '#DC2626', label: 'Critical' } :
     maxRisk === 3 ? { dot: '#D97706', label: 'Elevated' } :
@@ -1177,9 +1187,9 @@ export default function App() {
                         <span>·</span>
                         <span className="font-medium text-[#0F172A]">Respond</span>
                         <span>·</span>
-                        <span className="flex items-center gap-1.5 font-medium" style={{ color: allWeatherLive ? '#16A34A' : '#D97706' }}>
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: allWeatherLive ? '#16A34A' : '#D97706' }} />
-                          {allWeatherLive ? 'Active system' : 'Data status: partial'}
+                        <span className="flex items-center gap-1.5 font-medium" style={{ color: allWeatherHealthy ? '#16A34A' : '#D97706' }}>
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: allWeatherHealthy ? '#16A34A' : '#D97706' }} />
+                          {weatherStatusLabel}
                         </span>
                         <span>·</span>
                         <span>{maxRisk === null ? alertTone.label : `${alertTone.label} risk`} · {riskZonesError && riskZones.length === 0 ? 'Hotspot data unavailable' : `${riskZones.length} hotspots monitored`}</span>

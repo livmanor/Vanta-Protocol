@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional
 
 from backend.agents.gemini import AgentConfigurationError, AgentProviderError, is_configured
 from backend.agents.groq import is_configured as is_groq_configured
+from backend.agents.llm import allowed_providers, configured_providers, provider_order
 from backend.agents.model_evidence import collect_model_forecasts
 from backend.agents.workflow import run_predict_prepare_workflow, run_predict_agent, run_prepare_agent, run_respond_agent
 from backend.config import settings
@@ -27,19 +28,34 @@ class AgentRunApproval(BaseModel):
     lat: Optional[float] = None
     lng: Optional[float] = None
     replay_date: Optional[str] = None
+    # auto = each agent's default (Predict: Groq, Prepare/Respond: Gemini). The other provider is the fallback.
+    provider: Literal["auto", "gemini", "groq"] = "auto"
+
+
+def _consented(approval: AgentRunApproval) -> set:
+    out = set()
+    if approval.confirm_google_processing:
+        out.add("gemini")
+    if approval.confirm_groq_processing:
+        out.add("groq")
+    return out
+
+
+def _require_agent_approval(agent_id: str, approval: AgentRunApproval) -> None:
+    """Needs at least one provider that is both configured and confirmed by the officer. Sets the allowed set."""
+    configured = set(configured_providers())
+    if not configured:
+        raise HTTPException(status_code=503, detail="No AI provider is configured. Set GEMINI_API_KEY and/or GROQ_API_KEY in backend .env and restart the server.")
+    usable = [p for p in provider_order(agent_id, approval.provider) if p in configured and p in _consented(approval)]
+    if not usable:
+        raise HTTPException(status_code=403, detail="Confirm processing of this agent's summarized operational inputs by a configured AI provider (Google Gemini or Groq).")
+    allowed_providers.set(set(usable))
 
 
 def _require_run_all_approvals(approval: AgentRunApproval) -> None:
-    if not is_configured() or not is_groq_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="Running all agents requires GEMINI_API_KEY and GROQ_API_KEY in backend .env.",
-        )
-    if not approval.confirm_google_processing or not approval.confirm_groq_processing:
-        raise HTTPException(
-            status_code=403,
-            detail="Confirm both provider disclosures before running all agents.",
-        )
+    # One working provider is enough: each agent falls back to the other one.
+    for agent_id in ("predict", "prepare", "respond"):
+        _require_agent_approval(agent_id, approval)
 
 
 def _agent_error_payload(exc: BaseException) -> dict[str, Any]:
@@ -81,6 +97,7 @@ async def _run_all_agent_tasks(approval: AgentRunApproval) -> dict[str, Any]:
         lat=approval.lat,
         lng=approval.lng,
         replay_date=approval.replay_date,
+        provider=approval.provider,
     )
     prepare_task = run_prepare_agent(
         approval.language,
@@ -93,6 +110,7 @@ async def _run_all_agent_tasks(approval: AgentRunApproval) -> dict[str, Any]:
         lat=approval.lat,
         lng=approval.lng,
         replay_date=approval.replay_date,
+        provider=approval.provider,
     )
     respond_task = run_respond_agent(
         approval.language,
@@ -103,6 +121,7 @@ async def _run_all_agent_tasks(approval: AgentRunApproval) -> dict[str, Any]:
         lat=approval.lat,
         lng=approval.lng,
         replay_date=approval.replay_date,
+        provider=approval.provider,
     )
     results = await asyncio.gather(predict_task, prepare_task, respond_task, return_exceptions=True)
     keys = ("predict", "prepare", "respond")
@@ -122,6 +141,7 @@ async def agent_status():
         "configured": is_configured(),
         "model": settings.GEMINI_MODEL,
         "groq_configured": is_groq_configured(),
+        "providers": configured_providers(),
         "groq_provider": "Groq",
         "groq_model": settings.GROQ_MODEL,
         "sms_test_mode": settings.SMS_TEST_MODE,
@@ -137,16 +157,8 @@ async def agent_status():
 
 @router.post("/run")
 async def run_agents(approval: AgentRunApproval):
-    if not is_configured() or not is_groq_configured():
-        raise HTTPException(
-            status_code=503,
-            detail="The combined workflow requires GEMINI_API_KEY and GROQ_API_KEY in backend .env.",
-        )
-    if not approval.confirm_google_processing or not approval.confirm_groq_processing:
-        raise HTTPException(
-            status_code=403,
-            detail="Confirm both provider disclosures before running the combined Groq and Gemini workflow.",
-        )
+    for agent_id in ("predict", "prepare"):
+        _require_agent_approval(agent_id, approval)
     try:
         return await run_predict_prepare_workflow(
             approval.language, lat=approval.lat, lng=approval.lng, replay_date=approval.replay_date,
@@ -162,14 +174,7 @@ async def run_agents(approval: AgentRunApproval):
 @router.post("/run/{agent_id}")
 async def run_single_agent(agent_id: Literal["predict", "prepare", "respond"], approval: AgentRunApproval):
     """Run one selected agent; each agent has an independent goal and output."""
-    provider_ready = is_groq_configured() if agent_id == "predict" else is_configured()
-    provider_name = "Groq" if agent_id == "predict" else "Google Gemini"
-    confirmed = approval.confirm_groq_processing if agent_id == "predict" else approval.confirm_google_processing
-    if not provider_ready:
-        key_name = "GROQ_API_KEY" if agent_id == "predict" else "GEMINI_API_KEY"
-        raise HTTPException(status_code=503, detail=f"{provider_name} is not configured. Set {key_name} in backend .env and restart the server.")
-    if not confirmed:
-        raise HTTPException(status_code=403, detail=f"Confirm processing of this agent's summarized operational inputs by {provider_name} for this run.")
+    _require_agent_approval(agent_id, approval)
     try:
         if agent_id == "predict":
             return await run_predict_agent(
@@ -181,6 +186,7 @@ async def run_single_agent(agent_id: Literal["predict", "prepare", "respond"], a
                 lat=approval.lat,
                 lng=approval.lng,
                 replay_date=approval.replay_date,
+                provider=approval.provider,
             )
         elif agent_id == "prepare":
             return await run_prepare_agent(
@@ -193,11 +199,13 @@ async def run_single_agent(agent_id: Literal["predict", "prepare", "respond"], a
                 lat=approval.lat,
                 lng=approval.lng,
                 replay_date=approval.replay_date,
+                provider=approval.provider,
             )
         else:
             return await run_respond_agent(
                 approval.language, approval.officer_query, approval.area_query, approval.previous_agent_output,
                 lat=approval.lat, lng=approval.lng, replay_date=approval.replay_date,
+                provider=approval.provider,
             )
     except AgentConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -229,6 +237,7 @@ async def run_all_agents_stream(
     lat: Optional[float] = None,
     lng: Optional[float] = None,
     replay_date: Optional[str] = None,
+    provider: Literal["auto", "gemini", "groq"] = "auto",
 ):
     """SSE stream: emit one event per agent as each finishes.
 
@@ -245,6 +254,7 @@ async def run_all_agents_stream(
         lat=lat,
         lng=lng,
         replay_date=replay_date,
+        provider=provider,
     )
     _require_run_all_approvals(approval)
     try:
@@ -265,6 +275,7 @@ async def run_all_agents_stream(
                     lat=approval.lat,
                     lng=approval.lng,
                     replay_date=approval.replay_date,
+                    provider=approval.provider,
                 )
             ),
             "prepare": asyncio.create_task(
@@ -279,6 +290,7 @@ async def run_all_agents_stream(
                     lat=approval.lat,
                     lng=approval.lng,
                     replay_date=approval.replay_date,
+                    provider=approval.provider,
                 )
             ),
             "respond": asyncio.create_task(
@@ -291,6 +303,7 @@ async def run_all_agents_stream(
                     lat=approval.lat,
                     lng=approval.lng,
                     replay_date=approval.replay_date,
+                    provider=approval.provider,
                 )
             ),
         }

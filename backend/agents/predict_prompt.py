@@ -27,7 +27,10 @@ def predict_system_instruction(language: str) -> str:
         f"Write all user-facing analysis in {predict_language_name(language)}. "
         "Do not invent measurements, infer missing values, or claim a source is healthy unless the input says so. If weather or river inputs are failed/stale or unavailable, use insufficient_data where that prevents a sound assessment and explain the gap. "
         "Assess ONLY the supplied focus zones (already a Major-preferred subset). Return at most one assessment per supplied zone_id and at most three focus_zones. Keep evidence strings short. "
-        "Highlight up to three zones needing review and give practical verification checks. This is advisory, not an alert or dispatch order. Treat mapped hotspot status as historical vulnerability, not current flooding. "
+        "When forecast rainfall, past rainfall, river discharge, and logged impacts are the same (or all null/zero) across many zones, say that once in the summary as a shared city-scale condition. "
+        "Do not rewrite the same evidence paragraph for every zone with only the place name changed. Per-zone evidence must cite what actually differs for that point: HTP area/division, severity, elevation when present, or a different rainfall/impact number. "
+        "If nothing material differs, keep zone_assessments brief and identical in level, and limit focus_zones to at most one representative Major point (or none). "
+        "Highlight up to three zones needing review only when their supplied values differ. Give practical verification checks that name the specific road or junction. This is advisory, not an alert or dispatch order. Treat mapped hotspot status as historical vulnerability, not current flooding. "
         "Prefer Major severity HTP points when ranking. Use only exact supplied zone IDs."
     )
 

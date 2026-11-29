@@ -33,11 +33,16 @@ async def generate_structured(system_instruction: str, context: str, schema: Typ
             {"role": "user", "content": context},
         ],
         "temperature": 0,
-        "max_completion_tokens": 4096,
+        # gpt-oss spends part of this budget on reasoning; keep the default modest so large
+        # Prepare contexts stay under Groq's per-request token limit (HTTP 413).
+        "max_completion_tokens": settings.GROQ_MAX_COMPLETION_TOKENS,
         "response_format": {"type": "json_object"},
     }
+    if "gpt-oss" in settings.GROQ_MODEL:
+        request_body["reasoning_effort"] = "low"
 
     last_exc: Exception | None = None
+    response = None
     for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
         if delay is not None and attempt > 1:
             logger.warning("Groq attempt %d/%d failed; retrying in %.0fs.", attempt - 1, len(_RETRY_DELAYS) + 1, delay)
@@ -64,6 +69,11 @@ async def generate_structured(system_instruction: str, context: str, schema: Typ
                     message = "The configured Groq model was not found or is unavailable. Check GROQ_MODEL."
                 elif response.status_code == 429:
                     message = "Groq rate or quota limit reached. Wait, then retry or check the Groq console limits."
+                elif response.status_code == 413:
+                    message = (
+                        "Groq says the request is too large for this model's per-request/per-minute token limit (HTTP 413). "
+                        "Lower GROQ_MAX_COMPLETION_TOKENS in .env, or use Gemini for this agent."
+                    )
                 elif response.status_code == 400:
                     message = "Groq rejected the request. Check the model and response schema."
                 else:
@@ -82,7 +92,7 @@ async def generate_structured(system_instruction: str, context: str, schema: Typ
             raise
         except AgentProviderError as exc:
             # Non-retryable provider errors (bad key, bad schema, etc.) — re-raise immediately
-            if delay is None or response.status_code not in _RETRYABLE_STATUS:
+            if delay is None or response is None or response.status_code not in _RETRYABLE_STATUS:
                 raise
             last_exc = exc
         except asyncio.TimeoutError as exc:
