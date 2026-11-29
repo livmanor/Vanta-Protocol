@@ -483,6 +483,14 @@ export default function App() {
   const pendingApprovals = prepositionSuggestions.length;
   const aiEngineOnline = Boolean(agentStatus?.configured || agentStatus?.groq_configured);
 
+  const goToLanding = () => {
+    setEntered(false);
+    setPortal('landing');
+    setMode(null);
+    setAlertBanner(null);
+    setIsNewMenuOpen(false);
+  };
+
   const handleLogout = async () => {
     try {
       await logoutOfficer();
@@ -490,11 +498,8 @@ export default function App() {
       console.error(err);
     }
     setOfficer(null);
-    setEntered(false);
-    setPortal('landing');
-    setMode(null);
-    setAlertBanner(null);
     seenAlertIdsRef.current = null;
+    goToLanding();
   };
 
   const handleReviewCitizenReport = async (reportId, decision) => {
@@ -526,13 +531,18 @@ export default function App() {
     return (
       <div className="flex flex-col h-screen w-screen overflow-hidden bg-white text-[#0F172A]">
         <header className="flex items-center justify-between px-4 sm:px-8 h-14 border-b border-[#E2E8F0] bg-white shrink-0 z-20">
-          <div className="flex items-center gap-2.5">
-            <VantaMark size={28} />
-            <span className="font-semibold text-[14px] text-[#0F172A] tracking-[-0.02em]">Vanta Protocol</span>
-          </div>
           <button
             type="button"
-            onClick={() => setPortal('landing')}
+            onClick={goToLanding}
+            className="flex items-center gap-2.5 rounded-[6px] hover:opacity-80 transition"
+            aria-label="Vanta Protocol home"
+          >
+            <VantaMark size={28} />
+            <span className="font-semibold text-[14px] text-[#0F172A] tracking-[-0.02em]">Vanta Protocol</span>
+          </button>
+          <button
+            type="button"
+            onClick={goToLanding}
             className="h-8 px-3 rounded-md text-[13px] font-medium text-[#475569] hover:text-[#0F172A] hover:bg-[#F4F4F5] transition"
           >
             Back
@@ -560,10 +570,15 @@ export default function App() {
     return (
       <div className="flex flex-col h-screen w-screen overflow-hidden bg-[#F8FAFC] text-[#0F172A]">
         <header className="flex items-center justify-between px-6 h-[56px] border-b border-[#E2E8F0] bg-white shrink-0">
-          <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={goToLanding}
+            className="flex items-center gap-3 rounded-[6px] hover:opacity-80 transition"
+            aria-label="Vanta Protocol home"
+          >
             <VantaMark size={32} />
             <div className="font-semibold text-[14px] text-[#09090B] leading-tight tracking-[-0.02em]">Vanta Protocol</div>
-          </div>
+          </button>
           {officer && (
             <button
               onClick={handleLogout}
@@ -629,11 +644,16 @@ export default function App() {
       {/* ── Top Bar: Strict 56px height, vertically centered, 16px gaps ── */}
       <header className="flex items-center justify-between px-6 h-[56px] border-b border-[#E2E8F0] bg-white shrink-0 z-[700]">
         <div className="flex items-center gap-4">
-          {/* Brand */}
-          <div className="flex items-center gap-3">
+          {/* Brand → landing */}
+          <button
+            type="button"
+            onClick={goToLanding}
+            className="flex items-center gap-3 rounded-[6px] hover:opacity-80 transition"
+            aria-label="Vanta Protocol home"
+          >
             <VantaMark size={32} />
             <div className="font-semibold text-[14px] text-[#09090B] leading-tight tracking-[-0.02em]">Vanta Protocol</div>
-          </div>
+          </button>
 
           <div className="flex items-center rounded-[6px] border border-[#E2E8F0] p-[2px] bg-[#F8FAFC]" role="group" aria-label="Officer mode">
             <button
