@@ -8,14 +8,18 @@ used, because the intensification model was trained on the WMO/IMD wind.
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import logging
 import math
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
+
+from backend.config import settings
 
 logger = logging.getLogger("vanta.ibtracs_active")
 
@@ -30,6 +34,7 @@ CACHE_TTL_SECONDS = 3600
 LAG_TOLERANCE_HOURS = 3.0
 
 _last_good: Optional[dict[str, Any]] = None
+_inflight: Optional[asyncio.Task] = None
 
 
 def _blank(value: Any) -> Optional[str]:
@@ -205,18 +210,50 @@ def _public_system(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if not key.startswith("_")}
 
 
-async def load_active_snapshot() -> dict[str, Any]:
-    """Download the ACTIVE list, or serve the last good parse as stale."""
-    global _last_good
+def peek_cached_snapshot() -> Optional[dict[str, Any]]:
+    """Return a snapshot already in memory. Does not open a connection.
+
+    A value that was not fetched in this cache window is marked stale.
+    """
     from backend.cache import global_cache
 
     cached = global_cache.get(CACHE_KEY)
-    if cached and not cached[2]:
-        return cached[0]
+    if cached:
+        data, _fetched_at, is_stale = cached
+        if is_stale and data.get("status") == "live":
+            return {**data, "status": "stale"}
+        return data
+    if _last_good is None:
+        return None
+    if _last_good.get("status") == "live":
+        return {**_last_good, "status": "stale"}
+    return dict(_last_good)
+
+
+async def hydrate_ibtracs_from_disk() -> None:
+    """Remember the last successful parse so a restart can label it stale."""
+    global _last_good
+    if _last_good is not None:
+        return
+    from backend.db import load_ibtracs_snapshot
+
+    payload = await load_ibtracs_snapshot()
+    if isinstance(payload, dict) and payload.get("systems") is not None:
+        _last_good = payload
+        logger.info(
+            "IBTrACS snapshot hydrated from disk fetched_at=%s (will be served stale until refreshed)",
+            payload.get("fetched_at"),
+        )
+
+
+async def _fetch_active_snapshot() -> dict[str, Any]:
+    global _last_good
+    from backend.cache import global_cache
 
     fetched_at = datetime.now(timezone.utc).isoformat()
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        timeout = float(settings.IBTRACS_HTTP_TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             response = await client.get(ACTIVE_URL)
             response.raise_for_status()
             text = response.text
@@ -232,9 +269,26 @@ async def load_active_snapshot() -> dict[str, Any]:
         }
         _last_good = snapshot
         global_cache.set(CACHE_KEY, snapshot, ttl_seconds=CACHE_TTL_SECONDS, fetched_at_iso=fetched_at)
+        try:
+            from backend.db import save_ibtracs_snapshot
+            await save_ibtracs_snapshot(snapshot)
+        except Exception as exc:
+            logger.warning("Could not store the IBTrACS snapshot: %s", type(exc).__name__)
         return snapshot
     except Exception as exc:
         logger.warning("IBTrACS ACTIVE fetch failed: %s", exc)
+        if _last_good is None:
+            try:
+                from backend.db import load_ibtracs_snapshot
+                disk = await load_ibtracs_snapshot()
+            except Exception:
+                disk = None
+            if isinstance(disk, dict) and disk.get("systems") is not None:
+                _last_good = disk
+                logger.info(
+                    "IBTrACS fetch failed; serving stale snapshot from %s",
+                    disk.get("fetched_at"),
+                )
         if _last_good is not None:
             stale = dict(_last_good)
             stale["status"] = "stale"
@@ -249,6 +303,27 @@ async def load_active_snapshot() -> dict[str, Any]:
             "update_note": "IBTrACS v04r01 is refreshed about three times a week. ACTIVE means storms in the last 7 days.",
             "systems": [],
         }
+
+
+async def load_active_snapshot() -> dict[str, Any]:
+    """Download the ACTIVE list, or serve the last good parse as stale.
+
+    Concurrent callers share one download. A cached success is not fetched again
+    until its TTL expires.
+    """
+    global _inflight
+    from backend.cache import global_cache
+
+    cached = global_cache.get(CACHE_KEY)
+    if cached and not cached[2]:
+        return cached[0]
+    if _inflight and not _inflight.done():
+        return await _inflight
+    _inflight = asyncio.create_task(_fetch_active_snapshot())
+    try:
+        return await _inflight
+    finally:
+        _inflight = None
 
 
 def source_status_fields(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -271,6 +346,20 @@ def source_status_fields(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def reset_active_cache() -> None:
-    """Clear the in-process fallback. Tests use this so a failed fetch stays failed."""
+    """Clear the in-process fallback and the stored snapshot.
+
+    Tests use this so a failed fetch stays failed instead of reading a snapshot
+    saved earlier in the same process.
+    """
     global _last_good
     _last_good = None
+    try:
+        from backend.db import DB_PATH
+        connection = sqlite3.connect(DB_PATH)
+        try:
+            connection.execute("DELETE FROM ibtracs_snapshot")
+            connection.commit()
+        finally:
+            connection.close()
+    except Exception:
+        pass
