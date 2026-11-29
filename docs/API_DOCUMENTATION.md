@@ -188,3 +188,49 @@ Approves a pre-positioning suggestion.
 
 3. **`probability` Property:**
    - Left `null` on all rule-based and observed paths. Never fabricated.
+
+---
+
+## 4. Predict chat
+
+Advisory Groq conversation for the signed-in officer. These routes do not run Prepare or Respond and do not write incidents, units, SMS, or the operations calendar. When `AUTH_REQUIRED=true`, a control-room session is required.
+
+### `POST /api/agents/predict/conversations`
+
+Starts an empty thread.
+
+```json
+{ "language": "en" }
+```
+
+`language` is `en`, `hi`, or `te`. The response includes `conversation_id` and `turns: []`.
+
+### `GET /api/agents/predict/conversations/{conversation_id}`
+
+Returns that officer's turns in order. Another officer's id is `404`. The body does not include the other thread.
+
+### `POST /api/agents/predict/chat`
+
+```json
+{
+  "message": "What does the rainfall model say for tomorrow?",
+  "conversation_id": null,
+  "language": "en",
+  "confirm_groq_processing": true
+}
+```
+
+Omit `conversation_id` to open a thread on the first successful reply. A follow-up with the same id sends the new message plus a capped window of earlier turns (8 turns, about 6,000 characters).
+
+Each call attaches the same live Predict snapshot used by a one-shot run (`model_forecasts` on the reply: rainfall, heavy rain, heat, and cyclone only for a real active fix). The reply text is advisory. If a model card is unavailable or a source is failed, partial, or stale, that fact is included in the answer and on the snapshot. Numbers on `model_forecasts` are copied from the model services, not written by the language model.
+
+Errors:
+
+- `401` — no officer session while auth is required
+- `403` — `confirm_groq_processing` is false
+- `404` — conversation id is missing or belongs to another officer
+- `422` — empty message, or a rainfall window longer than 90 days
+- `503` — `GROQ_API_KEY` is not set
+- `502` — Groq did not return a usable Predict answer
+
+There is no Gemini fallback on this route.

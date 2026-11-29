@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send } from 'lucide-react';
 import { useLanguage } from '../i18n.jsx';
 import OperationsCalendar from './OperationsCalendar';
+import PredictChat from './PredictChat';
 import RespondSmsPanel from './RespondSmsPanel';
 
 const agents = {
@@ -402,6 +403,14 @@ export default function AgentPanel({
           );
         })}
       </section>
+
+      <div className={selected === 'predict' ? 'contents' : 'hidden'} aria-hidden={selected !== 'predict'}>
+        <PredictChat
+          groqConfigured={Boolean(status?.groq_configured)}
+          groqConsent={groqConsent}
+          onUseForRunAll={(text) => setHistoryQuery(text)}
+        />
+      </div>
 
       {/* ── SELECTED AGENT DETAIL ── */}
       <section className="flex flex-col gap-6">

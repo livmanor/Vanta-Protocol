@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 from backend.agents.gemini import generate_structured, model_used, AgentProviderError
 from backend.agents.groq import generate_structured as generate_groq_structured
 from backend.agents.model_evidence import MODEL_EVIDENCE_RULE, collect_model_forecasts
+from backend.agents.predict_prompt import predict_system_instruction
 from backend.agents.schemas import HistoryQueryIntent, PredictAgentOutput, PrepareAgentOutput, RespondAgentOutput
 from backend.config import settings
 from backend.models import PrepositionSuggestion, RiskExplanation, RiskZone
@@ -454,19 +455,7 @@ class PredictAgent:
                 "rule": "Major HTP points preferred; capped for LLM provider size limits",
             },
         }, ensure_ascii=False)
-        system_instruction = (
-            "You are Vanta's Predict analyst. Independently interpret the supplied live forecast observations, source freshness, the historical rainfall window, app-recorded impacts, and trained_model_forecasts. "
-            f"{MODEL_EVIDENCE_RULE} "
-            "Cite window_start and window_end exactly. Describe that range as the officer's requested period only when window_basis is officer_query. When window_basis is default_recent_history, say it is the default recent seven-day history window. Do not substitute any other dates. "
-            "Do not copy or calculate any fixed weighted risk score. Produce qualitative per-zone assessments as low, moderate, high, severe, or insufficient_data, grounded in the values and provenance supplied. "
-            "Use incident and blocked-road counts only when supplied. Zero reports means no matching report was recorded in this app, not that no impact occurred or roads are clear. "
-            "Historical rainfall is reanalysis at mapped points, not a rain-gauge observation; local traffic evidence is incomplete officer-entered logs, not a live traffic feed. Interpret only supplied facts. "
-            f"Write all user-facing analysis in {'Hindi' if language == 'hi' else 'Telugu' if language == 'te' else 'English'}. "
-            "Do not invent measurements, infer missing values, or claim a source is healthy unless the input says so. If weather or river inputs are failed/stale or unavailable, use insufficient_data where that prevents a sound assessment and explain the gap. "
-            "Assess ONLY the supplied focus zones (already a Major-preferred subset). Return at most one assessment per supplied zone_id and at most three focus_zones. Keep evidence strings short. "
-            "Highlight up to three zones needing review and give practical verification checks. This is advisory, not an alert or dispatch order. Treat mapped hotspot status as historical vulnerability, not current flooding. "
-            "Prefer Major severity HTP points when ranking. Use only exact supplied zone IDs."
-        )
+        system_instruction = predict_system_instruction(language)
 
         # Try Groq first; fall back to Gemini if Groq is unavailable or misconfigured
         from backend.agents.groq import is_configured as is_groq_configured
