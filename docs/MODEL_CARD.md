@@ -67,6 +67,21 @@ What a judge can quote, and what they should not. Every number is from the commi
 | Say this | Flood levels in the app are a transparent heuristic. The rainfall record under-detects urban cloudbursts, and there is no verified "it did not flood" set. |
 | Do not say | That a flood model was trained, cross-validated, or gated. |
 
+## How the briefing agents use these models
+
+Predict calls the same service functions as the HTTP endpoints before it calls Groq:
+
+- `predict_live` — next-day rainfall
+- `predict_heavy_rain` — heavy-rain hazard
+- `predict_heatwave` — ERA5 heat-stress hazard
+- `predict_cyclone` — only when `data/ibtracs_active.json` (or `IBTRACS_DATA_PATH`) has a fix from the last 48 hours with a real latitude, longitude, and wind, and that wind is still below 34 kt
+
+The service output is copied into `trained_model_forecasts` and sent to Groq as evidence. The prompt tells the model to cite those numbers and to say when a card is unavailable or low confidence. The numbers on the API response (`model_forecasts`) are that server snapshot. They are not fields the language model is asked to fill in.
+
+Prepare and Respond stay on Gemini. Each request includes the same snapshot, either the one Predict just used or a fresh call to the same services. A missing model or a failed fetch leaves `available: false`, an `unavailable_reason`, and empty `values`. No stand-in millimetre amount or probability is written.
+
+The bundled IBTrACS file is a historical extract. Those tracks are not scored as a live system, and a position is not invented. A system that is already at or above 34 kt is outside the training label, so it is reported as an observed fix and not scored.
+
 ## Shared rules
 
 - Chronological splits only. Validation chooses the model, the calibrator and the threshold. The test split is scored once.

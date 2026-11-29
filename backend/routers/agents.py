@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional
 
 from backend.agents.gemini import AgentConfigurationError, AgentProviderError, is_configured
 from backend.agents.groq import is_configured as is_groq_configured
+from backend.agents.model_evidence import collect_model_forecasts
 from backend.agents.workflow import run_predict_prepare_workflow, run_predict_agent, run_prepare_agent, run_respond_agent
 from backend.config import settings
 
@@ -50,14 +51,28 @@ def _agent_error_payload(exc: BaseException) -> dict[str, Any]:
     return {"status": 500, "detail": str(exc) or "Agent workflow failed"}
 
 
+async def _shared_model_forecasts() -> dict[str, Any] | None:
+    """One snapshot for every agent in a combined run. Failures stay inside the collector."""
+    try:
+        return await collect_model_forecasts()
+    except Exception:
+        return None
+
+
 async def _run_all_agent_tasks(approval: AgentRunApproval) -> dict[str, Any]:
-    """Run Predict, Prepare, and Respond concurrently on the same raw context (no chaining)."""
+    """Run Predict, Prepare, and Respond concurrently.
+
+    They share one trained-model snapshot. They do not wait for each other's prose.
+    Officer approval is checked by the caller before this runs.
+    """
+    forecasts = await _shared_model_forecasts()
     predict_task = run_predict_agent(
         approval.language,
         event_start=approval.event_start,
         event_end=approval.event_end,
         officer_query=approval.officer_query,
         area_query=approval.area_query,
+        model_forecasts=forecasts,
     )
     prepare_task = run_prepare_agent(
         approval.language,
@@ -66,12 +81,14 @@ async def _run_all_agent_tasks(approval: AgentRunApproval) -> dict[str, Any]:
         None,
         approval.event_start,
         approval.event_end,
+        model_forecasts=forecasts,
     )
     respond_task = run_respond_agent(
         approval.language,
         approval.officer_query,
         approval.area_query,
         None,
+        model_forecasts=forecasts,
     )
     results = await asyncio.gather(predict_task, prepare_task, respond_task, return_exceptions=True)
     keys = ("predict", "prepare", "respond")
@@ -97,7 +114,7 @@ async def agent_status():
         "sms_sender": settings.SMS_SENDER or ("Test mode — no SMS sent" if settings.SMS_TEST_MODE else "Not configured"),
         "sms_provider": settings.SMS_PROVIDER,
         "agents": [
-            {"id": "predict", "name": "Weather Predict", "goal": "Compare live risk and forecast with recent rainfall and recorded impacts."},
+            {"id": "predict", "name": "Weather Predict", "goal": "Explain the trained rainfall, heavy-rain, heat-stress, and cyclone outputs next to the live forecast and recorded impacts."},
             {"id": "prepare", "name": "Prepare", "goal": "Build evidence-based pre-event readiness checks and positioning recommendations."},
             {"id": "respond", "name": "Respond", "goal": "Review active incidents and support officer-led response coordination."},
         ],
@@ -182,7 +199,10 @@ async def run_all_agents_stream(
     event_start: Optional[str] = None,
     event_end: Optional[str] = None,
 ):
-    """SSE stream: emit one event per agent as each finishes (same raw context, no chaining)."""
+    """SSE stream: emit one event per agent as each finishes.
+
+    The three agents share one trained-model snapshot and do not wait for each other's prose.
+    """
     approval = AgentRunApproval(
         confirm_google_processing=confirm_google_processing,
         confirm_groq_processing=confirm_groq_processing,
@@ -193,6 +213,7 @@ async def run_all_agents_stream(
         event_end=event_end,
     )
     _require_run_all_approvals(approval)
+    forecasts = await _shared_model_forecasts()
 
     async def event_generator():
         tasks = {
@@ -203,6 +224,7 @@ async def run_all_agents_stream(
                     event_end=approval.event_end,
                     officer_query=approval.officer_query,
                     area_query=approval.area_query,
+                    model_forecasts=forecasts,
                 )
             ),
             "prepare": asyncio.create_task(
@@ -213,6 +235,7 @@ async def run_all_agents_stream(
                     None,
                     approval.event_start,
                     approval.event_end,
+                    model_forecasts=forecasts,
                 )
             ),
             "respond": asyncio.create_task(
@@ -221,6 +244,7 @@ async def run_all_agents_stream(
                     approval.officer_query,
                     approval.area_query,
                     None,
+                    model_forecasts=forecasts,
                 )
             ),
         }
