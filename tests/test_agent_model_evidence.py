@@ -1,11 +1,10 @@
 """Predict cites the trained-model services. A failed model adds no stand-in number."""
 import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-from backend.agents.model_evidence import active_cyclone_fix, collect_model_forecasts
+from backend.agents.model_evidence import collect_model_forecasts
 from backend.agents.schemas import (
     OperationsCalendar,
     PredictAgentOutput,
@@ -14,7 +13,6 @@ from backend.agents.schemas import (
     SmsDraft,
 )
 from backend.agents.workflow import PredictAgent, PrepareAgent, RespondAgent, run_predict_agent
-from backend.config import settings
 from backend.models import RiskZone
 
 NOW = datetime(2026, 11, 29, 6, 0, tzinfo=timezone.utc)
@@ -256,22 +254,28 @@ async def test_predict_failure_does_not_fabricate_numbers(monkeypatch, zone):
 
 @pytest.mark.asyncio
 async def test_collect_turns_service_failures_into_empty_cards(monkeypatch):
-    async def _none():
+    async def _none(*_args, **_kwargs):
         return None
 
     async def _boom(*_args, **_kwargs):
         raise RuntimeError("artifact missing")
 
+    async def _feed_down():
+        return {"status": "failed", "systems": [], "error": "timeout", "fetched_at": None}
+
     monkeypatch.setattr("backend.services.ml_model.predict_live", _boom)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heavy_rain", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heatwave", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_cyclone", _boom)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _feed_down)
 
     evidence = await collect_model_forecasts(NOW)
     for key in ("rainfall", "heavy_rain", "heatwave", "cyclone"):
         _assert_card_has_no_numbers(evidence[key])
     assert evidence["cyclone"]["observed_fix"] is None
-    assert "not invented" in evidence["cyclone"]["unavailable_reason"].lower() or "unavailable" in evidence["cyclone"]["unavailable_reason"].lower()
+    reason = evidence["cyclone"]["unavailable_reason"].lower()
+    assert "unreachable" in reason
+    assert "invented" in reason
 
 
 @pytest.mark.asyncio
@@ -288,9 +292,12 @@ async def test_historical_tracks_are_not_scored_as_a_live_cyclone(monkeypatch):
     monkeypatch.setattr("backend.services.ml_model.predict_live", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heavy_rain", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heatwave", _none)
-    monkeypatch.setattr("backend.services.ml_hazards.predict_cyclone", _cyclone)
+    async def _empty_feed():
+        return {"status": "live", "systems": [], "error": None, "fetched_at": "2026-11-29T00:00:00+00:00"}
 
-    assert active_cyclone_fix(NOW) is None
+    monkeypatch.setattr("backend.services.ml_hazards.predict_cyclone", _cyclone)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _empty_feed)
+
     evidence = await collect_model_forecasts(NOW)
     assert calls == []
     assert evidence["cyclone"]["available"] is False
@@ -299,30 +306,28 @@ async def test_historical_tracks_are_not_scored_as_a_live_cyclone(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_active_fix_is_scored_only_with_its_own_position(monkeypatch, tmp_path: Path):
+async def test_active_fix_is_scored_only_with_its_own_position(monkeypatch):
     fresh = (NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    track = {
-        "storms": [
-            {"name": "GHOST", "track": [{"time": fresh, "wind_kmh": 40.0}]},
-            {
+
+    async def _snapshot():
+        return {
+            "status": "live",
+            "systems": [{
                 "name": "REAL",
                 "sid": "TEST",
-                "track": [{
-                    "time": fresh,
-                    "lat": 14.5,
-                    "lon": 85.0,
-                    "wind_kmh": 40.0,
-                    "pressure_hpa": 1002.0,
-                }],
-            },
-        ]
-    }
-    path = tmp_path / "active.json"
-    path.write_text(json.dumps(track), encoding="utf-8")
-    monkeypatch.setattr(settings, "IBTRACS_DATA_PATH", str(path))
+                "time": fresh,
+                "lat": 14.5,
+                "lon": 85.0,
+                "wind_kt": 21.6,
+                "pres_hpa": 1002.0,
+            }],
+            "error": None,
+            "fetched_at": fresh,
+        }
+
     calls = []
 
-    async def _none():
+    async def _none(*_args, **_kwargs):
         return None
 
     async def _cyclone(**kwargs):
@@ -345,6 +350,7 @@ async def test_active_fix_is_scored_only_with_its_own_position(monkeypatch, tmp_
     monkeypatch.setattr("backend.services.ml_hazards.predict_heavy_rain", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heatwave", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_cyclone", _cyclone)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _snapshot)
 
     evidence = await collect_model_forecasts(NOW)
     assert len(calls) == 1
@@ -352,7 +358,7 @@ async def test_active_fix_is_scored_only_with_its_own_position(monkeypatch, tmp_
     assert calls[0]["lon"] == 85.0
     assert calls[0]["wind_kt"] == 21.6
     assert calls[0]["pres_hpa"] == 1002.0
-    assert "dist2land_km" not in calls[0]
+    assert calls[0]["dist2land_km"] is None
     card = evidence["cyclone"]
     assert card["available"] is True
     assert card["values"]["p_event"] == CYCLONE_P
@@ -362,19 +368,27 @@ async def test_active_fix_is_scored_only_with_its_own_position(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
-async def test_a_system_already_at_cyclone_strength_is_not_scored(monkeypatch, tmp_path: Path):
+async def test_a_system_already_at_cyclone_strength_is_not_scored(monkeypatch):
     fresh = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
-    path = tmp_path / "active.json"
-    path.write_text(json.dumps({
-        "storms": [{
-            "name": "STRONG",
-            "track": [{"time": fresh, "lat": 16.2, "lon": 80.6, "wind_kmh": 110.0}],
-        }]
-    }), encoding="utf-8")
-    monkeypatch.setattr(settings, "IBTRACS_DATA_PATH", str(path))
+
+    async def _snapshot():
+        return {
+            "status": "live",
+            "systems": [{
+                "name": "STRONG",
+                "sid": "STRONG1",
+                "time": fresh,
+                "lat": 16.2,
+                "lon": 80.6,
+                "wind_kt": 59.4,
+            }],
+            "error": None,
+            "fetched_at": fresh,
+        }
+
     calls = []
 
-    async def _none():
+    async def _none(*_args, **_kwargs):
         return None
 
     async def _cyclone(**kwargs):
@@ -385,6 +399,7 @@ async def test_a_system_already_at_cyclone_strength_is_not_scored(monkeypatch, t
     monkeypatch.setattr("backend.services.ml_hazards.predict_heavy_rain", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_heatwave", _none)
     monkeypatch.setattr("backend.services.ml_hazards.predict_cyclone", _cyclone)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _snapshot)
 
     evidence = await collect_model_forecasts(NOW)
     assert calls == []
@@ -446,3 +461,101 @@ async def test_prepare_and_respond_receive_the_same_model_snapshot(monkeypatch, 
         assert "Cite only numbers" in call["system"]
     assert captured["calls"][0]["schema"] is PrepareAgentOutput
     assert captured["calls"][1]["schema"] is RespondAgentOutput
+
+
+@pytest.mark.asyncio
+async def test_agents_receive_the_chosen_replay_snapshot(monkeypatch, zone):
+    seen = {}
+
+    async def _rain(lat=None, lng=None, on_date=None):
+        seen["rain"] = (lat, lng, on_date)
+        return {
+            "available": True,
+            "mode": "replay",
+            "read_only": True,
+            "for_date": on_date,
+            "feature_through": "2025-08-03",
+            "rain_next_mm": 6.4,
+            "p_heavy": 0.12,
+            "heavy_mm_threshold": 15.6,
+            "actual_rain_mm": 22.5,
+            "actual_heavy": True,
+            "location_scope": "extrapolated",
+            "confidence": "low",
+            "location": {"lat": lat, "lng": lng, "scope": "extrapolated", "distance_km": 18.2},
+            "version": "test",
+            "test_roc_auc": 0.8,
+        }
+
+    async def _unavailable(lat=None, lng=None, on_date=None):
+        seen["other"] = (lat, lng, on_date)
+        return {"available": False, "reason": "withheld in this test"}
+
+    async def _empty_feed():
+        return {"status": "live", "systems": [], "error": None, "fetched_at": "2026-11-29T00:00:00+00:00"}
+
+    monkeypatch.setattr("backend.services.ml_model.predict_live", _rain)
+    monkeypatch.setattr("backend.services.ml_hazards.predict_heavy_rain", _unavailable)
+    monkeypatch.setattr("backend.services.ml_hazards.predict_heatwave", _unavailable)
+    monkeypatch.setattr("backend.data_sources.ibtracs_active.load_active_snapshot", _empty_feed)
+
+    evidence = await collect_model_forecasts(NOW, lat=17.50, lng=78.40, on_date="2025-08-04")
+    assert seen["rain"] == (17.50, 78.40, "2025-08-04")
+    assert seen["other"] == (17.50, 78.40, "2025-08-04")
+    assert evidence["request"] == {"lat": 17.50, "lng": 78.40, "date": "2025-08-04"}
+    assert evidence["rainfall"]["mode"] == "replay"
+    assert evidence["rainfall"]["read_only"] is True
+    assert evidence["rainfall"]["location_scope"] == "extrapolated"
+    assert evidence["rainfall"]["values"]["rain_next_mm"] == 6.4
+    assert evidence["rainfall"]["values"]["actual_rain_mm"] == 22.5
+    assert evidence["rainfall"]["headline"].startswith("Replay, read-only.")
+    assert "live IBTrACS" in evidence["cyclone"]["replay_note"]
+
+    captured = []
+
+    async def fake_groq(system_instruction, context, schema):
+        captured.append(json.loads(context))
+        return PredictAgentOutput(summary="Replay.", zone_assessments=[], focus_zones=[], data_gaps=[])
+
+    async def fake_gemini(system_instruction, context, schema):
+        captured.append(json.loads(context))
+        now = datetime.now(timezone.utc)
+        if schema is PrepareAgentOutput:
+            return PrepareAgentOutput(
+                summary="Prepare from the replay snapshot.",
+                zone_notes=[],
+                readiness_actions=[],
+                readiness_gaps=[],
+                operations_calendar=OperationsCalendar(
+                    valid_from=now,
+                    valid_until=now + timedelta(hours=72),
+                    events=[],
+                ),
+            )
+        return RespondAgentOutput(
+            summary="Respond from the replay snapshot.",
+            priorities=[],
+            immediate_checks=[],
+            data_gaps=[],
+            sms_draft=SmsDraft(en="Check the replay.", hi="रीप्ले जाँचें।", te="రిప్లేను తనిఖీ చేయండి."),
+        )
+
+    monkeypatch.setattr("backend.agents.groq.is_configured", lambda: True)
+    monkeypatch.setattr("backend.agents.workflow.generate_groq_structured", fake_groq)
+    monkeypatch.setattr("backend.agents.workflow.generate_structured", fake_gemini)
+
+    await PredictAgent().run(
+        [zone], {}, _impacts(), "en",
+        model_forecasts=evidence, lat=17.50, lng=78.40, on_date="2025-08-04",
+    )
+    await PrepareAgent().run([zone], [], {}, _impacts(), "en", model_forecasts=evidence)
+    await RespondAgent().run([zone], {}, "en", model_forecasts=evidence)
+
+    assert len(captured) == 3
+    for payload in captured:
+        forecasts = payload["trained_model_forecasts"]
+        assert forecasts["rainfall"]["mode"] == "replay"
+        assert forecasts["rainfall"]["values"]["actual_rain_mm"] == 22.5
+        assert forecasts["rainfall"]["values"]["rain_next_mm"] == 6.4
+        assert forecasts["request"]["date"] == "2025-08-04"
+        assert forecasts["request"]["lat"] == 17.50

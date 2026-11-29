@@ -64,20 +64,92 @@ async def _log_prediction(result: dict) -> None:
 # Live prediction
 # ---------------------------------------------------------------------------
 
-async def predict_live() -> dict | None:
+async def predict_live(lat: float | None = None, lng: float | None = None, on_date: str | None = None) -> dict | None:
+    """Next-day rainfall. Optional lat/lng and a past on_date select a replay.
+
+    The default call is the live training-cell forecast. A replay reads the
+    archive and does not write the forecast log. An out-of-range point returns
+    a refusal dict rather than a fabricated amount.
+    """
+    if lat is None and lng is None and not (on_date and str(on_date).strip()):
+        return await _predict_live_default()
+    return await _predict_live_requested(lat, lng, on_date)
+
+
+async def _predict_live_requested(lat: float | None, lng: float | None, on_date: str | None) -> dict | None:
+    from backend.services.forecast_request import resolve_location, resolve_replay_date
+    from backend.services.ml_archive import fetch_archive_frame
+    from backend.services.ml_replay import score_rainfall_replay
+
+    bundle = _load_bundle()
+    if bundle is None:
+        return None
+    location = resolve_location(lat, lng)
+    if not location["accepted"]:
+        return {
+            "available": False,
+            "trained": True,
+            "mode": "replay" if on_date else "live",
+            "read_only": bool(on_date),
+            "for_date": None,
+            "rain_next_mm": None,
+            "p_heavy": None,
+            "location": location,
+            "location_scope": location["scope"],
+            "confidence": None,
+            "reason": location["note"],
+        }
+    target = resolve_replay_date(on_date)
+    if target is None:
+        shifted = await _predict_live_default(latitude=location["lat"], longitude=location["lng"])
+        if shifted is None:
+            return None
+        shifted = dict(shifted)
+        shifted["location"] = location
+        shifted["location_scope"] = location["scope"]
+        shifted["confidence"] = location["confidence"]
+        shifted["mode"] = "live"
+        shifted["read_only"] = False
+        if location["scope"] == "extrapolated":
+            shifted["note"] = location["note"]
+        return shifted
+
+    frame = await fetch_archive_frame(location["lat"], location["lng"], target)
+    if frame is None:
+        return {
+            "available": False,
+            "trained": True,
+            "mode": "replay",
+            "read_only": True,
+            "for_date": target.isoformat(),
+            "rain_next_mm": None,
+            "p_heavy": None,
+            "location": location,
+            "location_scope": location["scope"],
+            "reason": "Open-Meteo archive did not return a daily table for this replay.",
+        }
+    return score_rainfall_replay(frame, target, location, bundle)
+
+
+async def _predict_live_default(latitude: float | None = None, longitude: float | None = None) -> dict | None:
     """Fetch recent days from Open-Meteo and return a next-day prediction."""
     from backend.cache import global_cache
+    from backend.ml.data import HYDERABAD_LAT, HYDERABAD_LON
 
     bundle = _load_bundle()
     if bundle is None:
         return None
 
-    cache_key = "ml_rain_predict_live"
+    point_lat = HYDERABAD_LAT if latitude is None else latitude
+    point_lon = HYDERABAD_LON if longitude is None else longitude
+    custom_point = latitude is not None or longitude is not None
+    cache_key = "ml_rain_predict_live" if not custom_point else f"ml_rain_predict_live_{point_lat:.3f}_{point_lon:.3f}"
     cached = global_cache.get(cache_key)
     if cached is not None:
         data, fetched_at, is_stale = cached
         if not is_stale:
-            await _log_prediction(data)
+            if not custom_point:
+                await _log_prediction(data)
             return data
 
     import sys
@@ -86,7 +158,7 @@ async def predict_live() -> dict | None:
         sys.path.insert(0, str(root))
 
     try:
-        from scripts.train_rainfall_forecaster import build, DAILY, LAT, LON, HEAVY_MM
+        from scripts.train_rainfall_forecaster import build, DAILY, HEAVY_MM
     except ImportError as exc:
         logger.warning("Could not import train_rainfall_forecaster: %s", exc)
         return None
@@ -96,8 +168,8 @@ async def predict_live() -> dict | None:
             r = await client.get(
                 "https://api.open-meteo.com/v1/forecast",
                 params={
-                    "latitude":       LAT,
-                    "longitude":      LON,
+                    "latitude":       point_lat,
+                    "longitude":      point_lon,
                     "daily":          ",".join(DAILY),
                     "past_days":      35,
                     "forecast_days":  1,
@@ -178,6 +250,7 @@ async def predict_live() -> dict | None:
 
     now_iso = datetime.now(timezone.utc).isoformat()
     global_cache.set(cache_key, result, ttl_seconds=3600, fetched_at_iso=now_iso)
-    await _log_prediction(result)
+    if not custom_point:
+        await _log_prediction(result)
     logger.info("Live rainfall prediction for %s: %.1f mm, p_heavy=%.2f", today_date_str, rain_mm, p_heavy)
     return result

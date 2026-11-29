@@ -1,19 +1,15 @@
-"""Cyclone Tracking and Exposure Module (Tier A).
+"""Cyclone track points from the NOAA IBTrACS ACTIVE list.
 
-Data Source: NOAA NCEI IBTrACS / RSMC New Delhi (IMD).
-Scope: Cyclone track monitoring, historical paths, and regional wind exposure ONLY.
-Principle: Wind exposure is evaluated independently. Never merged with urban flood scores.
+Only systems in that feed are drawn. The bundled historical JSON is not a
+live source. A failed fetch draws nothing.
 """
 from __future__ import annotations
 
-import json
 import logging
-import math
-import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from backend.config import settings
+from backend.data_sources.ibtracs_active import ACTIVE_URL, SOURCE_NAME, load_active_snapshot
 from backend.models import (
     ContributingFactor,
     DataFreshness,
@@ -21,21 +17,11 @@ from backend.models import (
     HazardModuleStatus,
     RecommendedAction,
 )
+from backend.services.forecast_request import haversine_km
 from backend.services.hazards.base import BaseHazardModule
+from backend.config import settings
 
 logger = logging.getLogger("vanta.hazards.cyclone")
-
-DEFAULT_IBTRACS_PATH = os.path.join("data", "ibtracs_active.json")
-
-
-def _haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    R = 6371.0
-    dlat = math.radians(lat2 - lat1)
-    dlon = math.radians(lon2 - lon1)
-    a = (math.sin(dlat / 2) ** 2 +
-         math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) *
-         math.sin(dlon / 2) ** 2)
-    return 2 * R * math.asin(math.sqrt(max(0.0, min(1.0, a))))
 
 
 class CycloneHazardModule(BaseHazardModule):
@@ -53,180 +39,129 @@ class CycloneHazardModule(BaseHazardModule):
 
     @property
     def data_source(self) -> str:
-        return "NOAA NCEI IBTrACS / IMD RSMC New Delhi"
+        return SOURCE_NAME
 
     async def get_status(self) -> HazardModuleStatus:
-        now_iso = datetime.now(timezone.utc).isoformat()
+        snapshot = await load_active_snapshot()
+        count = len(snapshot.get("systems") or [])
+        if snapshot.get("status") == "failed":
+            message = "IBTrACS ACTIVE feed is unreachable. No track is shown."
+        elif count == 0:
+            message = "IBTrACS ACTIVE has no North Indian Ocean system. No track is shown."
+        else:
+            message = f"{count} North Indian Ocean system(s) in the IBTrACS ACTIVE file."
         return HazardModuleStatus(
             hazard_id=self.hazard_id,
             name=self.name,
             tier=self.tier,
             status="implemented",
             data_source=self.data_source,
-            message="Active IBTrACS / RSMC North Indian Ocean cyclone tracks. Monitoring and wind exposure only.",
-            last_updated=now_iso,
-            items_count=0,
+            message=message,
+            last_updated=snapshot.get("fetched_at") or datetime.now(timezone.utc).isoformat(),
+            items_count=count,
         )
 
     async def assess(self, bbox: Optional[Dict[str, float]] = None) -> List[HazardItem]:
-        ibtracs_file = settings.IBTRACS_DATA_PATH or DEFAULT_IBTRACS_PATH
-        if not os.path.isabs(ibtracs_file):
-            ibtracs_file = os.path.join(os.getcwd(), ibtracs_file)
-
-        if not os.path.isfile(ibtracs_file):
-            logger.warning("IBTrACS dataset %r does not exist", ibtracs_file)
-            return []
-
-        try:
-            with open(ibtracs_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as exc:
-            logger.error("Failed loading IBTrACS dataset: %s", exc)
+        snapshot = await load_active_snapshot()
+        if snapshot.get("status") == "failed":
+            logger.warning("Cyclone map layer withheld: %s", snapshot.get("error"))
             return []
 
         min_lat = bbox.get("min_lat", settings.INDIA_BBOX_MIN_LAT) if bbox else settings.INDIA_BBOX_MIN_LAT
         max_lat = bbox.get("max_lat", settings.INDIA_BBOX_MAX_LAT) if bbox else settings.INDIA_BBOX_MAX_LAT
         min_lon = bbox.get("min_lon", settings.INDIA_BBOX_MIN_LON) if bbox else settings.INDIA_BBOX_MIN_LON
         max_lon = bbox.get("max_lon", settings.INDIA_BBOX_MAX_LON) if bbox else settings.INDIA_BBOX_MAX_LON
-
-        ref_lat, ref_lon = settings.DEFAULT_LAT, settings.DEFAULT_LNG
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_iso = snapshot.get("fetched_at") or datetime.now(timezone.utc).isoformat()
         results: List[HazardItem] = []
 
-        storms = data.get("storms", [])
-        for storm in storms:
-            track = storm.get("track", [])
+        for system in snapshot.get("systems") or []:
+            track = [fix for fix in system.get("track") or [] if fix.get("lat") is not None and fix.get("lon") is not None]
+            if not track and system.get("lat") is not None and system.get("lon") is not None:
+                track = [system]
             if not track:
                 continue
-
-            # Calculate closest point of approach to reference location
-            closest_dist = float("inf")
-            closest_fix = track[-1]
-            coords_line = []
-
-            for fix in track:
-                f_lat, f_lon = fix["lat"], fix["lon"]
-                coords_line.append([f_lon, f_lat])
-                dist = _haversine_distance_km(ref_lat, ref_lon, f_lat, f_lon)
-                if dist < closest_dist:
-                    closest_dist = dist
-                    closest_fix = fix
-
-            last_fix = track[-1]
-            last_lat, last_lon = last_fix["lat"], last_fix["lon"]
-
-            # Filter within regional bounding box
-            if not (min_lat <= last_lat <= max_lat and min_lon <= last_lon <= max_lon):
-                # Also check if any track point is in bbox
-                in_bbox = any(min_lat <= pt[1] <= max_lat and min_lon <= pt[0] <= max_lon for pt in coords_line)
-                if not in_bbox:
-                    continue
-
-            name = storm.get("name", "UNNAMED")
-            sid = storm.get("sid", "unknown")
-            storm_type = storm.get("storm_type", "Cyclonic Storm")
-            cat = storm.get("category", 2)
-            max_wind = storm.get("max_wind_kmh", last_fix.get("wind_kmh", 0.0))
-            min_press = storm.get("min_pressure_hpa", last_fix.get("pressure_hpa", 1000.0))
-            closest_dist_km = round(closest_dist, 1)
-
-            factors: List[ContributingFactor] = [
-                ContributingFactor(name="maximum_sustained_wind", value=max_wind, unit="km/h"),
-                ContributingFactor(name="minimum_central_pressure", value=min_press, unit="hPa"),
-                ContributingFactor(name="closest_approach_distance", value=closest_dist_km, unit="km"),
-                ContributingFactor(name="storm_classification", value=None, unit=None, note=storm_type),
+            last = track[-1]
+            last_lat, last_lon = float(last["lat"]), float(last["lon"])
+            in_box = any(min_lat <= float(fix["lat"]) <= max_lat and min_lon <= float(fix["lon"]) <= max_lon for fix in track)
+            if not in_box:
+                continue
+            distance = round(haversine_km(settings.DEFAULT_LAT, settings.DEFAULT_LNG, last_lat, last_lon), 1)
+            name = system.get("name") or "UNNAMED"
+            sid = system.get("sid") or "unknown"
+            wind = system.get("wind_kt")
+            pressure = system.get("pres_hpa")
+            factors = [
+                ContributingFactor(
+                    name="latest_wind",
+                    value=None if wind is None else float(wind),
+                    unit="kt" if wind is not None else None,
+                    note=system.get("wind_source") or "wind not in the ACTIVE row",
+                ),
             ]
-
-            actions: List[RecommendedAction] = []
-            if closest_dist_km <= 250:
-                actions.append(RecommendedAction(
-                    id=f"act-cyc-hoardings-{sid}",
-                    hazard_id="cyclone",
-                    action_type="hazard_mitigation",
-                    description=f"Direct GHMC advertising wing to dismantle unstable rooftop hoardings along the path of Cyclone {name}.",
-                    priority="high",
-                    status="suggested",
-                    suggested_at=now_iso,
-                ))
-                actions.append(RecommendedAction(
-                    id=f"act-cyc-chainsaw-{sid}",
-                    hazard_id="cyclone",
-                    action_type="prepositioning",
-                    description=f"Pre-position DRF tree-clearing squads with chainsaws at central traffic junctions ({name} outer wind band: {max_wind} km/h).",
-                    priority="high",
-                    status="suggested",
-                    suggested_at=now_iso,
-                ))
-            else:
-                actions.append(RecommendedAction(
-                    id=f"act-cyc-monitor-{sid}",
-                    hazard_id="cyclone",
-                    action_type="coastal_coordination",
-                    description=f"Maintain radar and IMD RSMC bulletin watch on Cyclone {name} ({closest_dist_km} km away).",
-                    priority="medium",
-                    status="suggested",
-                    suggested_at=now_iso,
-                ))
-
-            # Emit track LineString
+            if pressure is not None:
+                factors.append(ContributingFactor(name="central_pressure", value=float(pressure), unit="hPa"))
+            factors.append(ContributingFactor(name="distance_from_hyderabad_reference", value=distance, unit="km"))
+            wind_text = f"{wind} kt ({system.get('wind_source')})" if wind is not None else "wind not reported"
+            pressure_text = f"{pressure} hPa" if pressure is not None else "pressure not reported"
+            freshness = DataFreshness(
+                source=SOURCE_NAME,
+                status=snapshot.get("status") or "failed",
+                fetched_at=now_iso,
+            )
+            warning = (
+                "Observed IBTrACS ACTIVE fix. Wind exposure is separate from urban flood scores. "
+                "The file covers storms from the last 7 days and is updated about three times a week."
+            )
+            coords = [[float(fix["lon"]), float(fix["lat"])] for fix in track]
             results.append(HazardItem(
                 id=f"cyclone-track-{sid}",
                 hazard_id="cyclone",
-                name=f"Cyclone {name} Track ({storm_type})",
-                geometry={"type": "LineString", "coordinates": coords_line},
+                name=f"{name} track",
+                geometry={"type": "LineString", "coordinates": coords},
                 is_observed=True,
-                severity_level=cat,
-                severity_label=f"{storm_type} (Cat {cat})",
-                event_time=last_fix.get("time", now_iso),
+                severity_level=None,
+                severity_label=wind_text,
+                event_time=str(last.get("time") or now_iso),
                 forecast_window_h=0,
                 method="observed",
-                model_version="IBTrACS-v04r01",
+                model_version="IBTrACS-v04r01-ACTIVE",
                 probability=None,
                 contributing_factors=factors,
-                data_freshness=[
-                    DataFreshness(
-                        source="NOAA NCEI IBTrACS / IMD RSMC",
-                        status="live",
-                        fetched_at=now_iso,
-                    )
-                ],
-                sources=["NOAA National Centers for Environmental Information (NCEI)", "IMD RSMC New Delhi"],
-                warnings=[
-                    "Wind and storm track exposure only. Cyclone wind effects are evaluated separately from urban stormwater flooding."
-                ],
+                data_freshness=[freshness],
+                sources=["NOAA National Centers for Environmental Information (NCEI) IBTrACS ACTIVE"],
+                warnings=[warning],
                 summary=(
-                    f"Cyclone {name} ({storm_type}): Max wind {max_wind} km/h, pressure {min_press} hPa. "
-                    f"Closest approach to reference area: {closest_dist_km} km."
+                    f"{name} latest fix {last_lat:.2f}N, {last_lon:.2f}E at {last.get('time')}. "
+                    f"{wind_text}; {pressure_text}. {distance} km from the Hyderabad reference point."
                 ),
-                recommended_actions=actions,
+                recommended_actions=[RecommendedAction(
+                    id=f"act-cyc-verify-{sid}",
+                    hazard_id="cyclone",
+                    action_type="coastal_coordination",
+                    description=f"Verify the IMD RSMC New Delhi bulletin for {name} before treating this fix as current.",
+                    priority="medium",
+                    status="suggested",
+                    suggested_at=now_iso,
+                )],
             ))
-
-            # Also emit current/latest fix Point
             results.append(HazardItem(
                 id=f"cyclone-eye-{sid}",
                 hazard_id="cyclone",
-                name=f"Cyclone {name} Eye Center",
+                name=f"{name} latest fix",
                 geometry={"type": "Point", "coordinates": [last_lon, last_lat]},
                 is_observed=True,
-                severity_level=cat,
-                severity_label=f"{last_fix.get('status', storm_type)}",
-                event_time=last_fix.get("time", now_iso),
+                severity_level=None,
+                severity_label=wind_text,
+                event_time=str(last.get("time") or now_iso),
                 forecast_window_h=0,
                 method="observed",
-                model_version="IBTrACS-v04r01",
+                model_version="IBTrACS-v04r01-ACTIVE",
                 probability=None,
                 contributing_factors=factors,
-                data_freshness=[
-                    DataFreshness(
-                        source="NOAA NCEI IBTrACS / IMD RSMC",
-                        status="live",
-                        fetched_at=now_iso,
-                    )
-                ],
-                sources=["NOAA NCEI IBTrACS", "IMD Tropical Cyclone Bulletins"],
-                warnings=["Track position observation. Wind exposure evaluated independently."],
-                summary=f"Eye fix of Cyclone {name} at {last_lat:.2f}N, {last_lon:.2f}E.",
+                data_freshness=[freshness],
+                sources=[ACTIVE_URL],
+                warnings=["Latest observed fix from IBTrACS ACTIVE. Not a forecast position. Wind exposure is separate from urban flood scores."],
+                summary=f"Latest fix of {name} at {last_lat:.2f}N, {last_lon:.2f}E.",
                 recommended_actions=[],
             ))
-
         return results

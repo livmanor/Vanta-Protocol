@@ -28,7 +28,9 @@ MODEL_EVIDENCE_RULE = (
     "If confidence is low or limited, say so and quote the limitation. "
     "A rainfall or heavy-rain probability is not a flood forecast. "
     "The heat model is an ERA5 heat-stress score, not an IMD heat-wave declaration. "
-    "The cyclone model is not scored unless an active system with a real latitude and longitude was supplied."
+    "The cyclone model is not scored unless the IBTrACS ACTIVE feed has a North Indian Ocean fix with a real latitude, longitude, and wind below 34 kt. "
+    "If mode is replay, call it a historical read-only replay, cite predicted and actual values separately, and cite location_scope. "
+    "If location_scope is extrapolated or confidence is low, say the weights were fit only at the Hyderabad training cell."
 )
 
 
@@ -411,41 +413,132 @@ def unavailable_forecasts(reason: str) -> dict[str, Any]:
     }
 
 
-async def collect_model_forecasts(now: Optional[datetime] = None) -> dict[str, Any]:
-    """Call the predict services. One failure does not invent a number or stop the others."""
+async def collect_model_forecasts(
+    now: Optional[datetime] = None,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    on_date: Optional[str] = None,
+) -> dict[str, Any]:
+    """Call the predict services. One failure does not invent a number or stop the others.
+
+    `now` is retained for tests that pin the clock. The cyclone fix comes from
+    the IBTrACS ACTIVE feed, not from the bundled historical JSON.
+    """
+    del now
     from backend.services.ml_hazards import predict_cyclone, predict_heatwave, predict_heavy_rain
     from backend.services.ml_model import predict_live
 
     async def _call(fn, *args, **kwargs):
         try:
             return await fn(*args, **kwargs)
+        except ValueError:
+            raise
         except Exception as exc:
             logger.warning("Model evidence call %s failed: %s", getattr(fn, "__name__", fn), exc)
             return None
 
-    rain, heavy, heat = await _gather(_call(predict_live), _call(predict_heavy_rain), _call(predict_heatwave))
+    rain, heavy, heat = await _gather(
+        _call(predict_live, lat, lng, on_date),
+        _call(predict_heavy_rain, lat, lng, on_date),
+        _call(predict_heatwave, lat, lng, on_date),
+    )
     observed = None
     cyclone_raw = None
+    source_status = "failed"
+    feed_reason = None
     try:
-        observed = active_cyclone_fix(now)
+        from backend.data_sources.ibtracs_active import choose_scorable_system, load_active_snapshot
+        snapshot = await load_active_snapshot()
+        source_status = snapshot.get("status") or "failed"
+        systems = snapshot.get("systems") or []
+        if source_status == "failed":
+            feed_reason = (
+                "IBTrACS ACTIVE feed is unreachable"
+                + (f" ({snapshot.get('error')})" if snapshot.get("error") else "")
+                + ". No position was invented."
+            )
+        else:
+            scorable = choose_scorable_system(systems)
+            if scorable is not None:
+                observed = scorable
+                cyclone_raw = await _call(
+                    predict_cyclone,
+                    wind_kt=scorable["wind_kt"],
+                    lat=scorable["lat"],
+                    lon=scorable["lon"],
+                    pres_hpa=scorable.get("pres_hpa"),
+                    dist2land_km=scorable.get("dist2land_km"),
+                    d_wind_6h=scorable.get("d_wind_6h"),
+                    d_wind_12h=scorable.get("d_wind_12h"),
+                    d_wind_24h=scorable.get("d_wind_24h"),
+                    d_pres_24h=scorable.get("d_pres_24h"),
+                    age_h=scorable.get("age_h"),
+                    speed_kmh=scorable.get("speed_kmh"),
+                    heading_deg=scorable.get("heading_deg"),
+                    month=scorable.get("month"),
+                )
+            elif systems:
+                observed = max(systems, key=lambda item: item.get("time") or "")
+            else:
+                feed_reason = (
+                    "IBTrACS ACTIVE has no North Indian Ocean system. "
+                    "A position was not invented."
+                )
     except Exception as exc:
         logger.warning("Active cyclone lookup failed: %s", exc)
+        feed_reason = f"IBTrACS ACTIVE feed is unreachable ({exc.__class__.__name__}). No position was invented."
         observed = None
-    if observed and observed.get("wind_kt") is not None and float(observed["wind_kt"]) < 34:
-        cyclone_raw = await _call(
-            predict_cyclone,
-            wind_kt=observed["wind_kt"],
-            lat=observed["lat"],
-            lon=observed["lon"],
-            pres_hpa=observed.get("pres_hpa"),
-        )
+        cyclone_raw = None
+    cyclone_card = _cyclone_card(cyclone_raw if isinstance(cyclone_raw, dict) else None, observed if feed_reason is None or observed else None)
+    if feed_reason:
+        cyclone_card = _cyclone_not_scored(feed_reason, observed if observed and source_status != "failed" else None)
+    cyclone_card["source_status"] = source_status
+    if on_date:
+        cyclone_card["replay_note"] = "The cyclone card follows the live IBTrACS ACTIVE feed. It is not replayed for the chosen date."
     return {
         "source": "Same service functions as /api/predict/rain and /api/predict/hazards.",
-        "rainfall": _rainfall_card(rain if isinstance(rain, dict) else None),
-        "heavy_rain": _heavy_rain_card(heavy if isinstance(heavy, dict) else None),
-        "heatwave": _heat_card(heat if isinstance(heat, dict) else None),
-        "cyclone": _cyclone_card(cyclone_raw if isinstance(cyclone_raw, dict) else None, observed),
+        "request": {"lat": lat, "lng": lng, "date": on_date},
+        "rainfall": _decorate_card(_rainfall_card(rain if isinstance(rain, dict) else None), rain),
+        "heavy_rain": _decorate_card(_heavy_rain_card(heavy if isinstance(heavy, dict) else None), heavy),
+        "heatwave": _decorate_card(_heat_card(heat if isinstance(heat, dict) else None), heat),
+        "cyclone": cyclone_card,
     }
+
+
+def _decorate_card(card: dict[str, Any], raw: Any) -> dict[str, Any]:
+    """Copy replay and location fields the service already computed. Do not invent them."""
+    if not isinstance(raw, dict):
+        return card
+    if raw.get("available") is False:
+        reason = raw.get("reason") or raw.get("note") or card.get("unavailable_reason")
+        card["available"] = False
+        card["values"] = {}
+        card["test_metrics"] = {}
+        card["headline"] = None
+        card["unavailable_reason"] = reason
+        card["alert"] = None
+        card["threshold"] = None
+    for key in ("mode", "read_only", "location_scope", "feature_through", "confidence"):
+        if raw.get(key) is not None:
+            card[key] = raw.get(key)
+    if isinstance(raw.get("location"), dict):
+        card["location"] = {
+            "lat": raw["location"].get("lat"),
+            "lng": raw["location"].get("lng"),
+            "distance_km": raw["location"].get("distance_km"),
+            "scope": raw["location"].get("scope"),
+        }
+    actuals = {}
+    for key in ("actual_rain_mm", "actual_heavy", "actual_tmax_c", "actual_heat_stress"):
+        if key in raw and raw.get(key) is not None:
+            actuals[key] = raw.get(key)
+    if actuals and card.get("available"):
+        card["values"] = {**card.get("values", {}), **actuals}
+        if raw.get("actual_source"):
+            card["actual_source"] = raw["actual_source"]
+    if raw.get("mode") == "replay" and card.get("available") and card.get("headline"):
+        card["headline"] = "Replay, read-only. " + card["headline"]
+    return card
 
 
 async def _gather(*aws):

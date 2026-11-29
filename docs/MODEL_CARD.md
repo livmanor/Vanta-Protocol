@@ -38,8 +38,9 @@ What a judge can quote, and what they should not. Every number is from the commi
 | Label | A system currently below 34 kt reaches ≥ 34 kt within 24 h. Fixes already at cyclone strength are excluded. |
 | Split | Train 1990–2015 (341 events), validation 2016–2020 (89), test 2021–2025 (64 of 448 fixes). |
 | vs baselines | Test ROC-AUC **0.868**, PR-AUC **0.544** vs climatology **0.206** and persistence **0.246**, Brier skill **0.250**. Precision **0.32**, recall **0.89** (57 hits, 119 false alarms). |
-| Say this | Useful as a statistical intensification baseline. Pass `wind_kt`, `lat` and `lon`. Distance to land is computed from a Natural Earth 50 m coastline (about 25 km vertex spacing) unless you pass `dist2land_km`. That distance is not the IBTrACS field and can be off by tens of kilometres. |
-| Do not say | That it forecasts landfall or a Hyderabad impact. If pressure, motion, age or heading are omitted, the median imputer fills them and the response is `confidence: low`. The API does not invent a position, a pressure, or a 300 km offshore distance. |
+| Live feed | NOAA NCEI IBTrACS v04r01 **ACTIVE** CSV, not `data/ibtracs_active.json`. Wind is `WMO_WIND`, then `NEWDELHI_WIND`, in knots. `USA_WIND` is not used. The file lists storms from the last 7 days and is refreshed about three times a week. |
+| Say this | Useful as a statistical intensification baseline. Pass `wind_kt`, `lat` and `lon`, or let the endpoint read the ACTIVE file. Distance to land is computed from a Natural Earth 50 m coastline (about 25 km vertex spacing) unless the fix or the caller supplies `dist2land_km`. That distance is not always the IBTrACS field and can be off by tens of kilometres. |
+| Do not say | That it forecasts landfall or a Hyderabad impact. If pressure, motion, age or heading are omitted, the median imputer fills them and the response is `confidence: low`. A blank WMO and IMD wind is not filled from `USA_WIND`. The API does not invent a position, a pressure, or a wind speed. |
 
 ## Heat stress, next day
 
@@ -74,13 +75,27 @@ Predict calls the same service functions as the HTTP endpoints before it calls G
 - `predict_live` — next-day rainfall
 - `predict_heavy_rain` — heavy-rain hazard
 - `predict_heatwave` — ERA5 heat-stress hazard
-- `predict_cyclone` — only when `data/ibtracs_active.json` (or `IBTRACS_DATA_PATH`) has a fix from the last 48 hours with a real latitude, longitude, and wind, and that wind is still below 34 kt
+- `predict_cyclone` — only when the IBTrACS ACTIVE feed has a North Indian Ocean fix with a real latitude, longitude, and WMO or IMD wind still below 34 kt
 
-The service output is copied into `trained_model_forecasts` and sent to Groq as evidence. The prompt tells the model to cite those numbers and to say when a card is unavailable or low confidence. The numbers on the API response (`model_forecasts`) are that server snapshot. They are not fields the language model is asked to fill in.
+The service output is copied into `trained_model_forecasts` and sent to Groq as evidence. The prompt tells the model to cite those numbers, to call a replay historical and read-only, and to say when a card is unavailable or low confidence. The numbers on the API response (`model_forecasts`) are that server snapshot. They are not fields the language model is asked to fill in.
 
 Prepare and Respond stay on Gemini. Each request includes the same snapshot, either the one Predict just used or a fresh call to the same services. A missing model or a failed fetch leaves `available: false`, an `unavailable_reason`, and empty `values`. No stand-in millimetre amount or probability is written.
 
-The bundled IBTrACS file is a historical extract. Those tracks are not scored as a live system, and a position is not invented. A system that is already at or above 34 kt is outside the training label, so it is reported as an observed fix and not scored.
+`data/ibtracs_active.json` is a historical extract. Live scoring and the map cyclone layer do not read it. A successful ACTIVE download with no North Indian Ocean system is a live empty source, not a fabricated storm. A failed download with no earlier parse is `failed`, the cyclone card is unavailable, and the map draws nothing. A system already at or above 34 kt, or a fix with no WMO or IMD wind, is reported as an observed fix and not scored.
+
+## Officer location and replay
+
+`GET /api/predict/rain`, `/api/predict/hazards/rain`, `/api/predict/hazards/heatwave`, and `/api/predict/hazards` accept `lat`, `lng`, and `date`. The AI Briefing form sends the same choice as `lat`, `lng`, and `replay_date`. Predict, Prepare, and Respond share that snapshot. Approval gates are unchanged.
+
+The rainfall, heavy-rain, and heat models were fit at 17.385°N, 78.4867°E.
+
+| Distance from that cell | What the API does |
+| --- | --- |
+| Omitted, or within 15 km | `location_scope: training_cell`. Rainfall confidence stays `reported`. |
+| 15 km to 40 km | Scored with weather at the chosen point. `location_scope: extrapolated` and `confidence: low`. 40 km covers the Greater Hyderabad box. |
+| Beyond 40 km | `available: false`, no millimetres and no probability. Example: Delhi is refused. |
+
+A `date` must be a past day in Asia/Kolkata, on or after 2015-03-01. Features are built only from archive rows before that day. The row on the date is the actual, when the archive has it. The response is `mode: replay` and `read_only: true`, and it is not written to the live forecast log. The cyclone card stays on the live ACTIVE feed and is not replayed. A worked example is `docs/REPLAY_DEMO.md`.
 
 ## Shared rules
 

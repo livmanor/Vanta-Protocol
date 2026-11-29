@@ -147,9 +147,14 @@ async def _collect_source_statuses() -> List[DataSourceStatus]:
         f"{settings.OSRM_ROUTE_URL}/{settings.DEFAULT_LNG},{settings.DEFAULT_LAT}"
         f";{settings.DEFAULT_LNG + 0.01},{settings.DEFAULT_LAT + 0.01}?overview=false"
     )
+    async def ibtracs_status():
+        from backend.data_sources.ibtracs_active import load_active_snapshot, source_status_fields
+        return DataSourceStatus(**source_status_fields(await load_active_snapshot()))
+
     results = await asyncio.gather(
         weather_status(), flood_status(), elevation_status(), _osm_status(),
         _probe("OSRM Routing Engine", osrm_probe_url, timeout=8.0), _cap_status(), _htp_status(),
+        ibtracs_status(),
         return_exceptions=True,
     )
     statuses: List[DataSourceStatus] = []

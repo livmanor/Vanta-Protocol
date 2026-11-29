@@ -337,7 +337,7 @@ Control-room endpoints require a session when `AUTH_REQUIRED=true`. Health and S
   - Daily grid totals cannot resolve sub-daily urban cloudbursts.
   - The saved file is the pre-2024 model that was evaluated. It is not refit on the test years (`refit_on_all_data: false`).
 
-- **Briefing agents and the trained models.** Before Predict calls Groq, it calls the same functions as `GET /api/predict/rain`, `/api/predict/hazards/rain`, `/api/predict/hazards/heatwave`, and — only for an active fix with a real latitude and longitude — `/api/predict/hazards/cyclone`. That snapshot is `model_forecasts` on the Predict response and `trained_model_forecasts` in the prompt. Groq is instructed to cite those figures and to say when a model is unavailable or low confidence. It is not asked to produce the numbers. Prepare and Respond stay on Gemini and receive the same snapshot. A failed or missing model is `available: false` with no stand-in value. The AI Briefing report shows the snapshot in a Model forecast panel. See `docs/MODEL_CARD.md`.
+- **Briefing agents and the trained models.** Before Predict calls Groq, it calls the same functions as `GET /api/predict/rain`, `/api/predict/hazards/rain`, `/api/predict/hazards/heatwave`, and the live cyclone scorer. Those endpoints accept `lat`, `lng`, and `date`. Omitting the point uses the Hyderabad training cell. A point 15–40 km away is scored and marked extrapolated; beyond 40 km the score is withheld. A past `date` is a read-only archive replay: features stop the day before, and the archive value for that day is shown beside the prediction. The cyclone card uses the NOAA IBTrACS v04r01 ACTIVE list (North Indian Ocean, WMO then IMD wind). It is not taken from `data/ibtracs_active.json` and it is not replayed. If that feed is down, or the latest fix has no WMO or IMD wind, the card stays unavailable and no position or wind is invented. The same snapshot is `model_forecasts` on Predict, Prepare, and Respond. Groq and Gemini are instructed to cite those figures. They are not asked to produce the numbers. The AI Briefing panel has the location and date controls and a Model forecast panel. See `docs/MODEL_CARD.md` and `docs/REPLAY_DEMO.md`.
 
   **Commands:**
   ```bash
@@ -348,7 +348,7 @@ Control-room endpoints require a session when `AUTH_REQUIRED=true`. Health and S
   # Fill actuals and compute held-out MAE
   python scripts/fill_actuals.py
   ```
-  **API endpoints:** `GET /api/predict/rain` · `GET /api/predict/rain/scorecard` (requires ≥ 30 logged days).
+  **API endpoints:** `GET /api/predict/rain?lat=&lng=&date=` · `GET /api/predict/rain/scorecard` (requires ≥ 30 logged days). A replay date does not write the scorecard.
 - Missing rainfall does not become zero rainfall or nominal risk. Empty units and incidents stay empty until entered from real inputs.
 
 See the [data policy](agent_rules.md), [known limitations](docs/KNOWN_LIMITATIONS.md), and [model report](docs/model_report.md).
