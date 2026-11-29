@@ -27,8 +27,48 @@ import {
   approvePrepositioning, generateEvacuationRoute, fetchBlockedRoads,
   reportBlockedRoad, fetchZoneWeather, fetchAgentStatus, runAgent,
   refreshOperationsPlan, logoutOfficer, fetchCapAlerts, fetchReplay,
-  fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport
+  fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport, fetchFeedStatus
 } from './api';
+
+const FAST_FEED_POLL_MS = 3000;
+const SLOW_FEED_POLL_MS = 45000;
+
+function formatFeedTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Header copy. Live weather can be active while a missing key stays listed as missing. */
+function briefingFeedCopy({ loading, zones, feedStatus }) {
+  const missing = [];
+  for (const name of feedStatus?.missing || []) {
+    if (name && !missing.includes(name)) missing.push(name);
+  }
+  if (loading) {
+    return { label: 'Loading feeds…', tone: 'loading', missing };
+  }
+  const statuses = zones.map((zone) => zone.explanation?.weather_status || 'failed');
+  const fetchedAt = zones.find((zone) => zone.explanation?.weather_last_updated)?.explanation?.weather_last_updated;
+  const weatherGap = zones.length > 0 && statuses.some((status) => status === 'failed' || status === 'partial');
+  if (weatherGap && !missing.includes('Open-Meteo weather')) missing.unshift('Open-Meteo weather');
+  const allLive = zones.length > 0 && statuses.every((status) => status === 'live');
+  const allStale = zones.length > 0 && statuses.every((status) => status === 'stale');
+  if (allLive) {
+    return { label: 'Active system', tone: 'active', missing };
+  }
+  if (allStale) {
+    const when = fetchedAt ? ` fetched ${formatFeedTime(fetchedAt)}` : '';
+    return {
+      label: `Data status: stale — Open-Meteo weather${when}`,
+      tone: 'stale',
+      missing: missing.filter((name) => name !== 'Open-Meteo weather'),
+    };
+  }
+  const listed = missing.length ? missing.join(', ') : 'Open-Meteo weather';
+  return { label: `Data status: partial — missing: ${listed}`, tone: 'partial', missing: [] };
+}
 
 const VIEW_NAV = [
   { id: 'cap', labelKey: 'alerts', Icon: Radio },
@@ -84,6 +124,8 @@ export default function App() {
   const [pinnedLocation, setPinnedLocation] = useState(null);
 
   const [loadingRisk, setLoadingRisk] = useState(false);
+  const [feedsAttempted, setFeedsAttempted] = useState(false);
+  const [feedStatus, setFeedStatus] = useState(null);
   const [loadingRoute, setLoadingRoute] = useState(false);
 
   const [isUnitModalOpen, setIsUnitModalOpen] = useState(false);
@@ -100,6 +142,7 @@ export default function App() {
   const [replayBanner, setReplayBanner] = useState('');
 
   const newMenuRef = useRef(null);
+  const feedsReadyRef = useRef(false);
   const seenAlertIdsRef = useRef(null);
   const modalOpenRef = useRef(false);
 
@@ -167,6 +210,7 @@ export default function App() {
           setRiskZonesError(err.message || 'Replay failed');
           setReplayBanner('REPLAY — historical data, not live');
         }
+        feedsReadyRef.current = true;
         return;
       }
 
@@ -193,8 +237,26 @@ export default function App() {
           }
         }
       };
-      const [rZones, weather, aStatus, uList, incList, triage, roads, uHazards, cReports] = await Promise.all([
-        loadZones(),
+      const applyZones = (rZones) => {
+        const normalizedZones = Array.isArray(rZones) ? rZones : Array.isArray(rZones?.zones) ? rZones.zones : null;
+        if (normalizedZones) {
+          setRiskZones(normalizedZones);
+          setRiskZonesError(normalizedZones.length === 0 ? 'HTP catalog returned no geocoded points.' : '');
+          feedsReadyRef.current = normalizedZones.length > 0 && normalizedZones.every(
+            (zone) => zone.explanation?.weather_status === 'live'
+          );
+        } else {
+          setRiskZonesError(rZones?.error || 'Unexpected response from the risk-zones API.');
+          feedsReadyRef.current = false;
+        }
+      };
+      // Status is local (credentials + snapshot). Do not wait for hazard downloads.
+      fetchFeedStatus().then(setFeedStatus).catch((err) => console.error(err));
+      const [, weather, aStatus, uList, incList, triage, roads, uHazards, cReports] = await Promise.all([
+        loadZones().then((rZones) => {
+          applyZones(rZones);
+          return rZones;
+        }),
         fetchZoneWeather().catch(e => { console.error(e); return []; }),
         fetchAgentStatus().catch(e => { console.error(e); return null; }),
         fetchUnits().catch(e => { console.error(e); return []; }),
@@ -206,13 +268,6 @@ export default function App() {
       ]);
       setUnifiedHazards(Array.isArray(uHazards?.features) ? uHazards.features : []);
       setCitizenReports(Array.isArray(cReports) ? cReports : []);
-      const normalizedZones = Array.isArray(rZones) ? rZones : Array.isArray(rZones?.zones) ? rZones.zones : null;
-      if (normalizedZones) {
-        setRiskZones(normalizedZones);
-        setRiskZonesError(normalizedZones.length === 0 ? 'HTP catalog returned no geocoded points.' : '');
-      } else {
-        setRiskZonesError(rZones?.error || 'Unexpected response from the risk-zones API.');
-      }
       setZoneWeather(weather);
       setAgentStatus(aStatus);
       setUnits(uList);
@@ -229,6 +284,7 @@ export default function App() {
       }
       refreshOperationsPlan().then(setOperationsPlan).catch(err => console.error(err));
     } finally {
+      setFeedsAttempted(true);
       setLoadingRisk(false);
     }
   }, [replayMode, replayDate, processIncomingAlerts]);
@@ -289,9 +345,27 @@ export default function App() {
 
   useEffect(() => {
     if (!entered) return undefined;
-    loadData();
-    const interval = setInterval(loadData, 45000);
-    return () => clearInterval(interval);
+    let timer = null;
+    let cancelled = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (!inFlight) {
+        inFlight = true;
+        try {
+          await loadData();
+        } finally {
+          inFlight = false;
+        }
+      }
+      if (cancelled) return;
+      const wait = feedsReadyRef.current ? SLOW_FEED_POLL_MS : FAST_FEED_POLL_MS;
+      timer = setTimeout(tick, wait);
+    };
+    tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [entered, loadData]);
 
   const handleRegisterUnit = async (unitData) => {
@@ -399,7 +473,8 @@ export default function App() {
 
   const assessedRisks = riskZones.map(z => z.risk_level).filter(level => Number.isFinite(level));
   const maxRisk = assessedRisks.length ? Math.max(...assessedRisks) : null;
-  const allWeatherLive = riskZones.length > 0 && riskZones.every(zone => zone.explanation?.weather_status === 'live');
+  const feedsLoading = (!feedsAttempted || loadingRisk) && riskZones.length === 0 && !riskZonesError;
+  const feedCopy = briefingFeedCopy({ loading: feedsLoading, zones: riskZones, feedStatus });
   const alertTone = maxRisk === null ? { dot: '#D97706', label: 'Data unavailable' } :
     maxRisk >= 4 ? { dot: '#DC2626', label: 'Critical' } :
     maxRisk === 3 ? { dot: '#D97706', label: 'Elevated' } :
@@ -882,7 +957,7 @@ export default function App() {
 
                     <div className="flex items-center justify-between pt-2 border-t border-[#E2E8F0]">
                       <span className="text-[12px] font-medium text-[#64748B]">
-                        {t('monitoredWards')} ({riskZonesError && riskZones.length === 0 ? '—' : riskZones.length})
+                        {t('monitoredWards')} ({feedsLoading ? '…' : riskZonesError && riskZones.length === 0 ? '—' : riskZones.length})
                       </span>
                     </div>
 
@@ -1157,12 +1232,23 @@ export default function App() {
                         <span>·</span>
                         <span className="font-medium text-[#0F172A]">Respond</span>
                         <span>·</span>
-                        <span className="flex items-center gap-1.5 font-medium" style={{ color: allWeatherLive ? '#16A34A' : '#D97706' }}>
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: allWeatherLive ? '#16A34A' : '#D97706' }} />
-                          {allWeatherLive ? 'Active system' : 'Data status: partial'}
+                        <span className="flex items-center gap-1.5 font-medium" style={{ color: feedCopy.tone === 'active' ? '#16A34A' : feedCopy.tone === 'loading' ? '#64748B' : '#D97706' }}>
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: feedCopy.tone === 'active' ? '#16A34A' : feedCopy.tone === 'loading' ? '#94A3B8' : '#D97706' }} />
+                          {feedCopy.label}
+                          {feedCopy.missing.length > 0 && (
+                            <span style={{ color: '#D97706' }}> · missing: {feedCopy.missing.join(', ')}</span>
+                          )}
                         </span>
-                        <span>·</span>
-                        <span>{maxRisk === null ? alertTone.label : `${alertTone.label} risk`} · {riskZonesError && riskZones.length === 0 ? 'Hotspot data unavailable' : `${riskZones.length} hotspots monitored`}</span>
+                        {!feedsLoading && (
+                          <>
+                            <span>·</span>
+                            <span>
+                              {maxRisk === null ? alertTone.label : `${alertTone.label} risk`}
+                              {' · '}
+                              {riskZonesError && riskZones.length === 0 ? 'Hotspot data unavailable' : `${riskZones.length} hotspots monitored`}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 

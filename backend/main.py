@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +10,7 @@ from backend.config import settings
 from backend.data_sources.cap_alerts import start_cap_poller, stop_cap_poller
 from backend.data_sources.htp_waterlogging import start_htp_poller, stop_htp_poller
 from backend.db import init_db
+from backend.services.feed_ingest import hydrate_feed_snapshot, start_feed_ingestion, stop_feed_ingestion
 from backend.routers import risk, routes, units, incidents, sources, weather, agents, predict_history, operations, auth, alerts, replay, hazards, citizen, predict_rain, predict_hazards, predict_chat
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -20,10 +22,14 @@ async def lifespan(app: FastAPI):
     await init_db()
     await ensure_bootstrap_officer()
     await ensure_bootstrap_citizen()
+    await hydrate_feed_snapshot()
     start_cap_poller()
     start_htp_poller()
+    if os.environ.get("VANTA_DISABLE_EAGER_INGEST") != "1":
+        start_feed_ingestion()
     logger.info("Database initialized successfully.")
     yield
+    stop_feed_ingestion()
     stop_cap_poller()
     stop_htp_poller()
     logger.info("Shutting down Vanta Protocol backend.")

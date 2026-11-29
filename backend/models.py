@@ -276,10 +276,21 @@ class PrepositionSuggestion(BaseModel):
 class DataSourceStatus(BaseModel):
     name: str
     endpoint: str
-    status: Literal["live", "partial", "stale", "failed"]
+    status: Literal["live", "partial", "stale", "failed", "missing"]
     last_updated: Optional[str] = None
     response_time_ms: Optional[float] = None
     error_message: Optional[str] = None
+
+
+class FeedStatusReport(BaseModel):
+    """What the briefing header should say about feeds. Never calls a source live when it is not."""
+    state: Literal["loading", "active", "partial", "stale", "failed"]
+    hotspots_active: bool
+    hotspot_count: int
+    missing: List[str]
+    stale: List[str]
+    fetched_at: Optional[str] = None
+    detail: str
 
 class WeatherCurrent(BaseModel):
     time: Optional[str] = None

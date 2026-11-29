@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -594,75 +595,77 @@ def load_hotspot_catalog() -> List[Dict[str, Any]]:
 REAL_ZONES_METADATA: List[Any] = []  # deprecated alias kept for import compat
 
 
-async def compute_real_risk_zones(include_rule_score: bool = True) -> List[RiskZone]:
-    """HTP hotspot zones. Weather sampled at city centroid (rate-limit workaround).
+async def _finish_ml(task: "asyncio.Task", started: float) -> Optional[float]:
+    """Use the rainfall advisory if it is ready inside the startup budget.
 
-    All HTP points share the same Open-Meteo sample. The why_this field discloses
-    this explicitly. Wind is excluded from the flood level.
+    The forecast request is not allowed to hold the hotspot pass open. Cancelling
+    it leaves the next pass free to try again. A missing value is not zero.
     """
-    from backend.data_sources.htp_waterlogging import ensure_catalog, get_hotspot_catalog
-    ml_p_heavy = await get_ml_p_heavy()
+    remaining = 8.0 - (time.perf_counter() - started)
+    try:
+        if task.done():
+            result = task.result()
+        elif remaining <= 0:
+            task.cancel()
+            return None
+        else:
+            result = await asyncio.wait_for(task, timeout=remaining)
+    except Exception as exc:
+        logger.info("ML advisory skipped for this pass: %s", type(exc).__name__)
+        if not task.done():
+            task.cancel()
+        return None
+    return None if result is None else float(result)
+
+
+async def compute_real_risk_zones(include_rule_score: bool = True) -> List[RiskZone]:
+    """HTP hotspot zones. Weather is fetched per 0.01° cell, in concurrent batches.
+
+    Wind is excluded from the flood level. A cell Open-Meteo does not answer
+    stays failed; rainfall is not filled in.
+    """
+    from backend.data_sources.htp_waterlogging import ensure_catalog
     from backend.data_sources.open_meteo import (
+        fetch_weather_cells,
         get_real_river_discharge,
-        get_real_weather_forecast,
         sum_hourly_precipitation_last_48h,
         today_daily_value,
     )
     from backend.data_sources.elevation import get_real_elevations
 
+    started = time.perf_counter()
+    ml_task = asyncio.create_task(get_ml_p_heavy())
+    catalog_started = time.perf_counter()
     catalog = await ensure_catalog()
+    catalog_s = time.perf_counter() - catalog_started
     now_iso = _now_iso()
     if not catalog:
+        if not ml_task.done():
+            ml_task.cancel()
+        logger.info("risk zones: HTP catalog empty after %.3fs", time.perf_counter() - started)
         return []
 
     coords = [zone["centroid"] for zone in catalog]
 
-    # ── Per-cell weather for HTP hotspots ──────────────────────────────────────
-    # Open-Meteo ~0.1° cells: deduplicate HTP points that share a weather cell
-    # so we only issue O(unique-cells) requests, not O(60+) requests.
-    # Cache key: rounded to 2 decimal places ≈ 1 km unique grid cell resolution.
+    # Round to 0.01° so nearby HTP points share one Open-Meteo cell.
     _cell_key = lambda lat, lng: (round(lat, 2), round(lng, 2))
     unique_cells: Dict[tuple, None] = {}
     for zone_meta in catalog:
         c_lat, c_lng = zone_meta["centroid"]
         unique_cells[_cell_key(c_lat, c_lng)] = None
 
-    _weather_semaphore_local = asyncio.Semaphore(3)  # limit concurrent OM calls
-
-    async def _fetch_weather_for_cell(lat: float, lng: float) -> dict:
-        cache_key = f"htp_cell_wx_{lat:.2f}_{lng:.2f}"
-        from backend.cache import global_cache as _gc
-        cached = _gc.get(cache_key)
-        if cached and not cached[2]:
-            return cached[0]
-        async with _weather_semaphore_local:
-            try:
-                res = await get_real_weather_forecast(lat, lng)
-                _gc.set(cache_key, res, settings.WEATHER_CACHE_TTL,
-                        datetime.now(timezone.utc).isoformat())
-                return res
-            except Exception as exc:
-                logger.warning("HTP per-cell weather failed for %.3f,%.3f: %s", lat, lng, exc)
-                if cached:
-                    return {**cached[0], "status": "stale"}
-                return {"data": {}, "status": "failed", "last_updated": None}
-
-    cell_weather_results = await asyncio.gather(
-        *[_fetch_weather_for_cell(lat, lng) for lat, lng in unique_cells],
-        return_exceptions=True,
-    )
-    cell_weather_map: Dict[tuple, dict] = {}
-    for key, res in zip(unique_cells.keys(), cell_weather_results):
-        cell_weather_map[key] = (
-            {"data": {}, "status": "failed", "last_updated": None}
-            if isinstance(res, Exception) else res
-        )
-
-    elevation_res, flood_res = await asyncio.gather(
+    upstream_started = time.perf_counter()
+    cell_weather_map, elevation_res, flood_res = await asyncio.gather(
+        fetch_weather_cells(list(unique_cells)),
         get_real_elevations(coords),
         get_real_river_discharge(float(settings.DEFAULT_LAT), float(settings.DEFAULT_LNG)),
         return_exceptions=True,
     )
+    upstream_s = time.perf_counter() - upstream_started
+    if isinstance(cell_weather_map, Exception):
+        logger.warning("HTP weather batch failed: %s", cell_weather_map)
+        cell_weather_map = {}
+    ml_p_heavy = await _finish_ml(ml_task, started)
 
     if isinstance(elevation_res, Exception):
         elevation_res = {"data": [], "status": "failed"}
@@ -767,4 +770,16 @@ async def compute_real_risk_zones(include_rule_score: bool = True) -> List[RiskZ
             explanation=explanation,
         ))
 
+    live = sum(1 for zone in risk_zones if zone.explanation and zone.explanation.weather_status == "live")
+    not_live = len(risk_zones) - live
+    logger.info(
+        "risk zone timings catalog=%.3fs upstream=%.3fs total=%.3fs hotspots=%s cells=%s weather_live=%s weather_not_live=%s",
+        catalog_s,
+        upstream_s,
+        time.perf_counter() - started,
+        len(risk_zones),
+        len(unique_cells),
+        live,
+        not_live,
+    )
     return risk_zones

@@ -47,6 +47,12 @@ export default function SourceStatusBar({ sources = [], onRefresh, loading }) {
         Icon: XCircle,
         label: copy[4],
       },
+      missing: {
+        cls: 'bg-amber-50 text-amber-700 border-amber-200',
+        dot: 'bg-amber-500',
+        Icon: AlertTriangle,
+        label: 'MISSING',
+      },
     }[status] || {
       cls: 'bg-slate-50 text-slate-600 border-slate-200',
       dot: 'bg-slate-400',

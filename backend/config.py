@@ -101,6 +101,13 @@ class Settings(BaseSettings):
     HTP_HTTP_TIMEOUT_SECONDS: float = 15.0
     HTP_MAX_BODY_BYTES: int = 2_000_000
     HTP_WEATHER_CONCURRENCY: int = 8
+    # Open-Meteo accepts many coordinates per request. Hotspot scoring batches
+    # unique cells instead of calling once per point.
+    WEATHER_CELL_BATCH_SIZE: int = 40
+    WEATHER_CELL_TIMEOUT_SECONDS: float = 8.0
+    # First feed pass runs at startup. This is the gap between later passes.
+    FEED_INGEST_SECONDS: int = 120
+    IBTRACS_HTTP_TIMEOUT_SECONDS: float = 12.0
 
     # Tier A Hazard APIs
     MAP_KEY: str = ""
