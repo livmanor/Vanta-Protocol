@@ -12,9 +12,6 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.config import settings
 from backend.db import DB_PATH
-from backend.services.operations_plan import refresh_operations_plan
-from backend.services.risk_engine import compute_real_risk_zones
-from backend.services.grid import compute_risk_grid
 from backend.services.sms import send_sms
 
 router = APIRouter(prefix="/api", tags=["Operations and SOS"])
@@ -89,40 +86,6 @@ async def import_contacts(request: ContactImport):
                 duplicates.append(item["phone"])
         await db.commit()
     return {"created": created, "duplicates": duplicates}
-
-
-@router.get("/operations-calendar")
-async def get_operations_calendar():
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT event_json FROM operations_calendar ORDER BY updated_at DESC") as cur:
-            rows = await cur.fetchall()
-    return sorted((json.loads(row["event_json"]) for row in rows), key=lambda event: event.get("start", ""))
-
-
-@router.post("/operations-calendar/refresh")
-async def refresh_operations_calendar(force: bool = False):
-    """Draft the next window from live rain and real routes. Approved events are left unchanged."""
-    zones = await compute_real_risk_zones()
-    grid = await compute_risk_grid()
-    return await refresh_operations_plan(zones, grid.cells, force=force)
-
-
-@router.patch("/operations-calendar/{event_id}")
-async def decide_calendar_event(event_id: str, decision: Literal["approved", "rejected"], officer_id: str = "Officer-ControlRoom"):
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT event_json FROM operations_calendar WHERE id = ?", (event_id,)) as cur:
-            row = await cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Calendar event not found.")
-        event = json.loads(row["event_json"])
-        event["status"] = decision
-        now = datetime.now(timezone.utc).isoformat()
-        await db.execute("UPDATE operations_calendar SET event_json = ?, updated_at = ? WHERE id = ?", (json.dumps(event), now, event_id))
-        await db.execute("INSERT INTO officer_decisions VALUES (?, ?, ?, ?, ?)", (f"decision-{uuid.uuid4().hex[:12]}", f"CALENDAR_{decision.upper()}", json.dumps({"event_id": event_id, "title": event["title"]}), officer_id, now))
-        await db.commit()
-    return event
 
 
 @router.get("/sos/logs")

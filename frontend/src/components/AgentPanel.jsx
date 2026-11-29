@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send, X } from 'lucide-react';
 import { useLanguage } from '../i18n.jsx';
-import OperationsCalendar from './OperationsCalendar';
 import RespondSmsPanel from './RespondSmsPanel';
 
 const agents = {
@@ -141,7 +140,6 @@ export default function AgentPanel({
   onReviewPreparation,
   onShowEvacuationRoute,
   riskZones,
-  operationsPlan,
 }) {
   const { language } = useLanguage();
   const langIndex = language === 'hi' ? 1 : language === 'te' ? 2 : 0;
@@ -479,7 +477,6 @@ export default function AgentPanel({
             </div>
           </div>
 
-          {selected === 'prepare' && <OperationsCalendar calendar={operationsPlan} model="Rainfall plan" />}
         </div>
 
         {selectedResult && (
@@ -619,6 +616,36 @@ export default function AgentPanel({
                   ))}
                 </div>
 
+                {(selectedResult.prepare?.zone_notes || []).length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+                      Zone notes
+                    </div>
+                    <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
+                      {selectedResult.prepare.zone_notes.map((item, idx) => (
+                        <div key={`${item.zone_id}-${idx}`} className="py-3 flex flex-col gap-1">
+                          <span className="font-medium text-[#0F172A] text-[14px]">{zoneName(item.zone_id)}</span>
+                          <p className="text-[14px] text-[#475569]">{item.note}</p>
+                          <div className="text-[12px] text-[#09090B]">Officer check: {item.officer_check}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(selectedResult.prepare?.readiness_gaps || []).length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+                      Readiness gaps
+                    </div>
+                    <ul className="list-disc pl-5 text-[14px] text-[#475569] space-y-1">
+                      {selectedResult.prepare.readiness_gaps.map((gap, idx) => (
+                        <li key={idx}>{gap}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <button
                   onClick={onReviewPreparation}
                   className="self-start text-[14px] font-medium text-[#09090B] hover:underline flex items-center gap-1.5"
@@ -665,7 +692,6 @@ export default function AgentPanel({
               <ShieldCheck className="w-4 h-4 text-[#16A34A]" strokeWidth={1.5} />
               <span>Advisory recommendations only. Officer review and approval is required prior to dispatch.</span>
             </div>
-            {selected === 'prepare' && (selectedResult.operations_calendar || selectedResult.prepare?.operations_calendar)?.events?.length > 0 && <><p className="text-[12px] font-medium text-[#B45309]">Additional draft from the Prepare agent. Officer approval is still required.</p><OperationsCalendar calendar={selectedResult.operations_calendar || selectedResult.prepare?.operations_calendar} model={selectedResult.model || selectedResult.provider} /></>}
             {selected === 'respond' && <RespondSmsPanel draft={selectedResult.respond?.sms_draft} model={selectedResult.model || selectedResult.provider} testMode={status?.sms_test_mode ?? true} sender={status?.sms_sender} />}
           </section>
         )}

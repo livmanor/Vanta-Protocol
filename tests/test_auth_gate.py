@@ -79,7 +79,6 @@ OFFICER_ROUTES = [
     ("GET", "/api/citizen-reports"),
     ("POST", "/api/agents/predict/chat"),
     ("POST", "/api/sos/send"),
-    ("POST", "/api/operations-calendar/refresh"),
 ]
 
 

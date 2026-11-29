@@ -8,7 +8,7 @@ Investigation notes (2026-11-18, live fetches):
 - Sampled SACHET CAP XML (cap: namespace, CAP 1.2):
   - severity/urgency/certainty are standard CAP enums on <info>
   - colour is NOT present as a dedicated field; the only <parameter> seen was
-    "Polygon URL". Colour for the operations floor is therefore derived from CAP
+    "Polygon URL". Colour is therefore derived from CAP
     severity (Extreme→red, Severe→orange, Moderate→yellow, Minor→green). If a
     future message includes a colour/colour-named parameter, that value wins.
   - <area> carries areaDesc plus geocode valueName="LGD District Code"
@@ -42,7 +42,6 @@ logger = logging.getLogger("vanta.cap")
 
 CAP_NS = {"cap": "urn:oasis:names:tc:emergency:cap:1.2"}
 IST = timezone(timedelta(hours=5, minutes=30))
-BAND_RANK = {"quiet": 0, "watch": 1, "heavy": 2}
 SEVERITY_COLOUR = {
     "extreme": "red",
     "severe": "orange",
@@ -121,15 +120,6 @@ def floor_for_colour(colour: str | None) -> str | None:
     if tone == "orange":
         return (settings.CAP_FLOOR_ORANGE or "watch").strip().lower()
     return None
-
-
-def max_band(*bands: str) -> str:
-    best = "quiet"
-    for band in bands:
-        name = (band or "quiet").strip().lower()
-        if BAND_RANK.get(name, 0) > BAND_RANK.get(best, 0):
-            best = name
-    return best
 
 
 def host_allowed(url: str) -> bool:
@@ -593,18 +583,6 @@ async def list_active_alerts(recent_limit: int = 20) -> dict[str, Any]:
             "items_failed": source.get("items_failed") or 0,
         },
     }
-
-
-async def active_floor_alerts() -> list[dict[str, Any]]:
-    payload = await list_active_alerts()
-    return [alert for alert in payload["alerts"] if alert.get("floor") in ("watch", "heavy")]
-
-
-def alert_signature(alerts: list[dict[str, Any]]) -> tuple:
-    return tuple(sorted(
-        (alert.get("identifier"), alert.get("colour"), alert.get("expires"), alert.get("floor"))
-        for alert in alerts
-    ))
 
 
 async def _poll_loop() -> None:

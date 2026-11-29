@@ -1,8 +1,8 @@
 # Prepare agent
 
-Prepare is the middle officer briefing. It does not dispatch units, send messages, or approve anything. An officer still has to accept every prepositioning suggestion and every calendar event.
+Prepare is the middle officer briefing. It does not dispatch units, send messages, or approve anything. An officer still has to accept every prepositioning suggestion.
 
-Gemini writes the summary, zone notes, readiness actions, gaps, and up to four calendar events. The routes, distances, and travel times it is allowed to cite are calculated before the model runs. If a number is missing, the prompt tells the model to leave it as "Not available" rather than fill it in.
+Gemini writes the summary, zone notes, readiness actions, and gaps. The routes, distances, and travel times shown to the officer are calculated before the model runs. If a number is missing, the prompt tells the model to leave it as "Not available" rather than fill it in.
 
 ## What a Prepare run does
 
@@ -11,8 +11,8 @@ Gemini writes the summary, zone notes, readiness actions, gaps, and up to four c
 3. Asks OpenStreetMap, around each top-risk hotspot, for shelters, community centres, schools, and emergency assembly points.
 4. Asks the public OSRM demo router for a driving line from each of those hotspots (up to four) to the nearest suitable place. Alternatives that pass within 30 m of an officer-entered closure, or within 80 m of another active waterlogging point, are dropped when a clear alternative exists. If every alternative still touches one, the shortest real line is kept and the hazard is marked unavoidable.
 5. Matches available units to hotspots. The match score still uses straight-line distance. The ETA is replaced with the OSRM duration for the first six matches when the router answers. Otherwise the ETA is labelled `straight-line estimate` (30 km/h).
-6. Sends that package to Gemini. The driving geometry is not sent, so the model cannot invent a path from coordinates it was not given. The map still receives the geometry.
-7. Saves calendar events as `planned`, with no assigned unit. A bug that crashed this step whenever Gemini returned an event (`event.valid_until` on a model that only has `start` and `end`) is fixed. The filter now uses `event.end`, the same way the combined Predict+Prepare run does.
+6. Sends that package to Gemini. The driving geometry is not sent, so the model cannot invent a path from coordinates it was not given. The map and the Prepare result still receive the geometry.
+7. Returns readiness actions, zone notes, gaps, prepositioning suggestions, and the evacuation routes. Nothing in this step writes a schedule or assigns a unit.
 
 ## Data sources
 
@@ -40,7 +40,7 @@ The router is the public OSRM demo. It needs no key and it has no service agreem
 - At most four hotspots are routed per Prepare run, and at most three destinations are tried for each. At most six unit ETAs ask the router; further matches stay a straight-line estimate and say so.
 - Overpass `out center tags 80` can truncate a dense cluster of schools. A missing place is not replaced with a guessed one.
 - A school or community centre in OpenStreetMap is not a GHMC-designated relief camp. The route text says an officer must verify it.
-- Nothing in this path assigns a unit or opens a corridor. The calendar status stays `planned`.
+- Nothing in this path assigns a unit or opens a corridor. Showing a route does not dispatch anyone.
 
 ## Mock-data audit
 
@@ -54,7 +54,7 @@ Checked while wiring the routes. These are the inputs Prepare actually reads.
 | Shelters | Live Overpass query. The old code did not invent facilities when Overpass failed. | Evacuation now also asks for schools and assembly points. Still no invented places. |
 | Straight-line "corridor" | When OSRM failed, `find_evacuation_route` drew a two-point line and called it a route. | Removed. Failure is `unavailable` with no geometry. |
 | Unit ETA | Straight-line kilometres at 30 km/h, not labelled as such. | Road time when OSRM answers. Otherwise the words `straight-line estimate`. |
-| Calendar crash | `event.valid_until` does not exist on `OperationsCalendarEvent`. | Uses `event.end`. |
+| Schedule draft | Gemini used to return calendar events, and a missing `valid_until` crashed the save. | The officer calendar and that save step are removed. Routes stay on the Prepare result. |
 | "Simulate alert" button | Injects a fake CAP banner in the browser only, and only when the page URL has `?demo=1`. It is not sent to Prepare. | Already gated. Left as is. |
 | `frontend/src/data/hyderabadLocations.js` | Hardcoded place names for the map search box. Not passed to Prepare. | Left as is. It is a gazetteer, not a live feed. |
 | Landing demo video | Marketing page only. | Left as is. |

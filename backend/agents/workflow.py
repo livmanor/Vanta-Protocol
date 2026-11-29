@@ -2,7 +2,6 @@ import asyncio
 import json
 import re
 import logging
-import uuid
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from typing import Any, Dict, List
@@ -30,7 +29,6 @@ from backend.services.zone_match import zone_for_point as _zone_for_point
 from backend.services.triage import rank_incidents
 from backend.db import DB_PATH
 import aiosqlite
-from backend.agents.schemas import OperationsCalendar
 
 logger = logging.getLogger("vanta.agents.workflow")
 
@@ -513,7 +511,6 @@ class PrepareAgent:
         previous_agent_output: Dict[str, Any] | None = None,
         known_roads: List[Dict[str, Any]] | None = None,
         known_shelters: List[Dict[str, Any]] | None = None,
-        operations_window: Dict[str, str] | None = None,
         registered_unit_availability: Dict[str, Any] | None = None,
         shelter_source_status: Dict[str, Any] | None = None,
         evacuation_routes: List[Dict[str, Any]] | None = None,
@@ -565,13 +562,12 @@ class PrepareAgent:
                     for item in (evacuation_routes or [])
                 ],
                 "evacuation_route_note": (
-                    "evacuation_routes are road-network results already calculated. "
+                    "evacuation_routes are road-network results already calculated and shown to the officer separately. "
                     "status road_network is a real OSRM driving line. "
                     "Any other status means routing is unavailable or no destination was found. "
                     "Do not invent a route, distance, duration, or destination. "
                     "An eta_basis of straight-line estimate is not a driven travel time."
                 ),
-                "operations_calendar_validity_window": operations_window,
                 "focus_selection": {
                     "supplied_zone_count": len(zones),
                     "analyzed_zone_count": len(focus_zones),
@@ -586,7 +582,7 @@ class PrepareAgent:
                 "routes, shelters, ETAs, measurements, or assignments. Do not change the existing "
                 "recommendations. If none are supplied, say that no unit positioning recommendation "
                   "can be made from registered available units. Still provide general evidence-based readiness actions even when no units are registered. "
-                "For the calendar, use only the supplied Predict output, evacuation_routes, explicit known shelters, road records and unit availability. Never invent shelters, roads, diversion points, units, destinations, assignments or routes. For traffic events, details must include road names, diversion points and time window. For an evacuation event, cite the matching evacuation_routes record: area, destination, distance, duration, source and fetched_at. If that record's status is not road_network, quote its message and do not fill in a route. If a field is absent from the supplied record, use 'Not available' for that field. Do not describe a straight-line estimate as a driven travel time. Use the provided validity window. Keep the calendar to at most 4 events. "
+                "Evacuation routes are already calculated and returned separately. Use only the supplied evacuation_routes, known shelters, road records and unit availability when a note mentions a route. Never invent shelters, roads, diversion points, units, destinations, assignments or routes. If you cite a route, cite the matching evacuation_routes record: area, destination, distance, duration, source and fetched_at. If that record's status is not road_network, quote its message and do not fill in a route. If a field is absent from the supplied record, use 'Not available' for that field. Do not describe a straight-line estimate as a driven travel time. Do not draft a timetable. "
                 "Use the officer's scenario as the operational focus, but do not treat unverified statements as confirmed facts. "
                 f"Write all user-facing analysis in {'Hindi' if language == 'hi' else 'Telugu' if language == 'te' else 'English'}. "
                 "Provide short readiness notes only for supplied focus zone IDs (Major-preferred subset); never issue a dispatch order. Use only exact supplied zone IDs."
@@ -865,8 +861,6 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
     units, roads, facilities = await asyncio.gather(fetch_units(), fetch_blocked_roads(), get_real_shelters_and_stations())
     suggestions = await generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
     evacuation_routes = await plan_hotspot_evacuations(zones, facilities, roads)
-    now = datetime.now(timezone.utc)
-    window = {"valid_from": now.isoformat(), "valid_until": (now + timedelta(hours=72)).isoformat()}
     road_records = [{"name": road.name, "reason": road.reason, "timestamp": road.timestamp} for road in roads]
     known_shelters = [
         {"name": item["name"], "latitude": item["lat"], "longitude": item["lng"], "source": "OpenStreetMap; officer must verify suitability"}
@@ -880,35 +874,17 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
     forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
     preparation = await PrepareAgent().run(
         zones, suggestions, source_status, recent_rain_impacts, language, officer_query,
-        previous_agent_output, road_records, known_shelters, window, unit_availability,
+        previous_agent_output, road_records, known_shelters, unit_availability,
         {key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
         evacuation_routes=evacuation_routes,
         model_forecasts=forecasts,
     )
-    calendar = preparation.operations_calendar
-    calendar.valid_from = now
-    calendar.valid_until = now + timedelta(hours=72)
-    calendar.events = [event for event in calendar.events if event.start < event.end and now <= event.start <= event.end <= calendar.valid_until]
-    for event in calendar.events:
-        event.status = "planned"
-        event.assigned_unit = None
-        if not event.id.strip():
-            event.id = f"cal-{uuid.uuid4().hex[:12]}"
-    async with aiosqlite.connect(DB_PATH) as db:
-        for event in calendar.events:
-            item = event.model_dump(mode="json")
-            await db.execute(
-                "INSERT OR REPLACE INTO operations_calendar VALUES (?, ?, ?, ?, ?)",
-                (event.id, json.dumps(item), calendar.valid_from.isoformat(), calendar.valid_until.isoformat(), now.isoformat()),
-            )
-        await db.commit()
     return {
         "status": "complete", "agent": "prepare", "provider": "Google Gemini", "model": model_used(),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "risk_zone_count": len(zones), "available_unit_count": sum(1 for unit in units if unit.status == "available"),
         "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
         "recent_rain_impacts": recent_rain_impacts, "model_forecasts": forecasts, "prepare": preparation.model_dump(mode="json"),
-        "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],
         "evacuation_routes": evacuation_routes,
     }
@@ -1017,9 +993,6 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         kind: {state: sum(1 for unit in units if unit.kind == kind and unit.status == state) for state in ("available", "assigned")}
         for kind in ("patrol", "rescue_boat", "ambulance")
     }
-    now = datetime.now(timezone.utc)
-    window = {"valid_from": now.isoformat(), "valid_until": (now + timedelta(hours=72)).isoformat()}
-
     predict_agent = PredictAgent()
     prepare_agent = PrepareAgent()
     forecasts = await _forecasts_for_agent(None, lat=lat, lng=lng, on_date=replay_date)
@@ -1032,22 +1005,11 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         previous_agent_output=predict_payload,
         model_forecasts=forecasts,
         known_roads=[{"name": road.name, "reason": road.reason, "timestamp": road.timestamp} for road in roads],
-        known_shelters=known_shelters, operations_window=window,
+        known_shelters=known_shelters,
         registered_unit_availability=unit_availability,
         shelter_source_status={key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
         evacuation_routes=evacuation_routes,
     )
-    calendar = preparation.operations_calendar
-    calendar.valid_from = now
-    calendar.valid_until = now + timedelta(hours=72)
-    calendar.events = [event for event in calendar.events if event.start < event.end and now <= event.start <= event.end <= calendar.valid_until]
-    for event in calendar.events:
-        event.status = "planned"
-        event.assigned_unit = None
-    async with aiosqlite.connect(DB_PATH) as db:
-        for event in calendar.events:
-            await db.execute("INSERT OR REPLACE INTO operations_calendar VALUES (?, ?, ?, ?, ?)", (event.id, json.dumps(event.model_dump(mode="json")), now.isoformat(), calendar.valid_until.isoformat(), now.isoformat()))
-        await db.commit()
 
     predict_provider = prediction.__dict__.get("_provider_used", settings.GROQ_MODEL)
     return {
@@ -1061,7 +1023,6 @@ async def run_predict_prepare_workflow(language: str = "en", lat: float | None =
         "model_forecasts": forecasts,
         "predict": predict_payload,
         "prepare": preparation.model_dump(mode="json"),
-        "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],
         "evacuation_routes": evacuation_routes,
     }

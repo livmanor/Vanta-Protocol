@@ -63,11 +63,6 @@ def replay_env(monkeypatch, tmp_path):
     monkeypatch.setattr("backend.services.grid._fetch_archive_weather", fake_archive)
     monkeypatch.setattr("backend.services.grid._elevations_for", fake_elevations)
     monkeypatch.setattr(replay_service, "ensure_catalog", no_catalog_poll)
-    # Avoid live OSRM during the unit test.
-    async def fake_route(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr("backend.services.operations_plan.find_evacuation_route", fake_route)
     return db_path
 
 
@@ -94,9 +89,7 @@ def test_replay_returns_heavy_band_and_writes_nothing(replay_env, officer_header
     assert payload["date"] == "2024-09-01"
     assert payload["banner"] == "REPLAY — historical data, not live"
     assert payload["writes"] is False
-    assert payload["operations_plan"]["band"] == "heavy"
-    assert payload["operations_plan"]["persisted"] is False
-    assert any(event["category"] == "evacuation" for event in payload["operations_plan"]["events"])
+    assert "operations_plan" not in payload
     assert payload["grid"]["cell_count"] == 120
     assert len(payload["zones"]) == 2
     after = _table_counts(replay_env)

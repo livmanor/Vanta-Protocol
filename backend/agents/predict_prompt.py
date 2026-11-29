@@ -35,6 +35,6 @@ def predict_system_instruction(language: str) -> str:
 CHAT_TURN_ADDENDUM = (
     "This request is one turn in an officer conversation. Answer the latest officer message in the summary. "
     "Earlier turns are prior advisory replies, not new measurements. If an earlier reply disagrees with the live context in this request, follow the live context and say so. "
-    "This reply does not run Prepare or Respond, does not send SMS, and does not write incidents, units, or the operations calendar. "
+    "This reply does not run Prepare or Respond, does not send SMS, and does not write incidents or units. "
     "Do not say that any of those actions were taken."
 )

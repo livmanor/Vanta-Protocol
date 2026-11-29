@@ -1,13 +1,13 @@
 """Prepare evacuation routes come from OSRM. A failed router does not invent a line."""
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
 
+import aiosqlite
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.agents.schemas import OperationsCalendar, OperationsCalendarEvent, PrepareAgentOutput
+from backend.agents.schemas import PrepareAgentOutput, ReadinessAction, ZonePreparationNote
 from backend.agents.workflow import run_prepare_agent
 from backend.cache import global_cache
 from backend.main import app
@@ -234,8 +234,8 @@ def test_preposition_uses_road_eta_and_labels_the_fallback(monkeypatch):
     assert "straight-line estimate" in fallback[0].why_this
 
 
-def test_prepare_accepts_calendar_events_without_valid_until(monkeypatch, tmp_path):
-    """Gemini events have start/end. Reading event.valid_until used to crash this path."""
+def test_prepare_returns_routes_without_storing_a_calendar(monkeypatch, tmp_path):
+    """Prepare keeps the OSRM route on the result and does not write a calendar."""
     db_path = str(tmp_path / "prepare.db")
     monkeypatch.setattr("backend.db.DB_PATH", db_path)
     monkeypatch.setattr("backend.agents.workflow.DB_PATH", db_path)
@@ -280,25 +280,11 @@ def test_prepare_accepts_calendar_events_without_valid_until(monkeypatch, tmp_pa
     async def gemini(system_instruction, context, schema):
         captured["system"] = system_instruction
         captured["context"] = context
-        start = datetime.now(timezone.utc) + timedelta(hours=1)
         return PrepareAgentOutput(
             summary="Stage for Test Nala.",
-            zone_notes=[],
-            readiness_actions=[],
-            readiness_gaps=[],
-            operations_calendar=OperationsCalendar(
-                valid_from=start,
-                valid_until=start + timedelta(hours=72),
-                events=[OperationsCalendarEvent(
-                    id="cal-regression",
-                    start=start,
-                    end=start + timedelta(hours=2),
-                    category="evacuation",
-                    title="Open the Test Nala corridor",
-                    location="Test Nala",
-                    details="Community Hall, 2.4 km.",
-                )],
-            ),
+            zone_notes=[ZonePreparationNote(zone_id="htp-test", note="Check the nala bank.", officer_check="Walk the bank.")],
+            readiness_actions=[ReadinessAction(action="Confirm the corridor", reason="OSRM line supplied", zone_id="htp-test", officer_check="Open the map.")],
+            readiness_gaps=["No unit is registered."],
         )
 
     monkeypatch.setattr("backend.agents.workflow._weather_and_history", history)
@@ -310,15 +296,23 @@ def test_prepare_accepts_calendar_events_without_valid_until(monkeypatch, tmp_pa
     monkeypatch.setattr("backend.agents.workflow.generate_structured", gemini)
 
     result = asyncio.run(run_prepare_agent())
-    events = result["operations_calendar"]["events"]
-    assert len(events) == 1
-    assert events[0]["id"] == "cal-regression"
-    assert events[0]["status"] == "planned"
-    assert events[0]["assigned_unit"] is None
-    assert "valid_until" not in events[0]
+    assert "operations_calendar" not in result
+    assert result["prepare"]["summary"] == "Stage for Test Nala."
+    assert result["prepare"]["zone_notes"][0]["note"] == "Check the nala bank."
+    assert result["prepare"]["readiness_actions"][0]["action"] == "Confirm the corridor"
+    assert result["prepare"]["readiness_gaps"] == ["No unit is registered."]
     payload = json.loads(captured["context"])
+    assert "operations_calendar_validity_window" not in payload
     assert payload["evacuation_routes"][0]["shelter_name"] == "Community Hall"
     assert payload["evacuation_routes"][0]["hazards_avoided"] == ["Tank Bund"]
     assert "geometry" not in payload["evacuation_routes"][0]
     assert "do not fill in a route" in captured["system"].lower() or "Do not invent" in captured["system"]
     assert result["evacuation_routes"][0]["geometry"]["type"] == "LineString"
+
+    async def calendar_rows():
+        async with aiosqlite.connect(db_path) as db:
+            async with db.execute("SELECT COUNT(*) FROM operations_calendar") as cursor:
+                row = await cursor.fetchone()
+                return row[0]
+
+    assert asyncio.run(calendar_rows()) == 0

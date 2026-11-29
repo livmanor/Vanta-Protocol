@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -49,30 +49,11 @@ class ReadinessAction(BaseModel):
     officer_check: str = Field(description="How an officer can verify completion; never issue dispatch orders")
 
 
-class OperationsCalendarEvent(BaseModel):
-    id: str
-    start: datetime
-    end: datetime
-    category: Literal["traffic", "evacuation", "resources", "advisory"]
-    title: str
-    location: str
-    details: str
-    assigned_unit: Optional[str] = None
-    status: Literal["planned", "approved", "rejected"] = "planned"
-
-
-class OperationsCalendar(BaseModel):
-    valid_from: datetime
-    valid_until: datetime
-    events: List[OperationsCalendarEvent] = Field(default_factory=list)
-
-
 class PrepareAgentOutput(BaseModel):
     summary: str = Field(description="Short synthesis of the preparedness recommendations")
     zone_notes: List[ZonePreparationNote]
     readiness_actions: List[ReadinessAction] = Field(default_factory=list)
     readiness_gaps: List[str]
-    operations_calendar: OperationsCalendar = Field(description="A structured calendar for the next 72 hours, grounded in supplied facts")
 
 
 class SmsDraft(BaseModel):
