@@ -54,6 +54,6 @@ The following hazard modules are implemented as interface specifications only, w
 
 - Turns are stored in the local SQLite file for the signed-in officer. They are not a shared incident log.
 - Each Groq call includes the live Predict snapshot and a capped slice of earlier turns (8 turns, about 6,000 characters). Older text can remain stored and still be omitted from the model call.
-- The reply does not run Prepare or Respond and does not write incidents, units, SMS, or the operations calendar.
+- The reply does not run Prepare or Respond and does not write incidents, units, or SMS.
 - A missing `GROQ_API_KEY`, a refused consent checkbox, or a failed feed stays an error or an unavailable card. The chat does not substitute a number.
 - Officer sign-in is required. `AUTH_DEV_BYPASS=true` is the only unsigned opt-in; while it is on, every unsigned request shares the `local-dev` officer id and the API logs a warning. Leave the bypass off so Predict chat threads stay separated.

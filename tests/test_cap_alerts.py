@@ -1,4 +1,4 @@
-"""CAP ingest, district match, status semantics, and operations floor."""
+"""CAP ingest, district match, and status semantics."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,7 +10,6 @@ from defusedxml import ElementTree as ET
 
 from backend.config import settings
 from backend.data_sources import cap_alerts as cap
-from backend.services.operations_plan import combine_band, rain_band, refresh_operations_plan
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cap"
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -37,23 +36,6 @@ def cap_db(tmp_path, monkeypatch):
 async def _init(db_path):
     async with aiosqlite.connect(db_path) as db:
         await cap.ensure_cap_table(db)
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS operations_calendar (
-                id TEXT PRIMARY KEY, event_json TEXT NOT NULL, valid_from TEXT NOT NULL,
-                valid_until TEXT NOT NULL, updated_at TEXT NOT NULL
-            )
-            """
-        )
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS units (
-                id TEXT PRIMARY KEY, kind TEXT NOT NULL, lat REAL NOT NULL, lng REAL NOT NULL,
-                capacity INTEGER NOT NULL, status TEXT NOT NULL, station TEXT NOT NULL,
-                position_updated_at TEXT NOT NULL
-            )
-            """
-        )
         await db.commit()
 
 
@@ -153,81 +135,3 @@ def test_status_mapping_and_none_active(cap_db, monkeypatch):
     assert stale["source"]["status"] == "stale"
     assert stale["none_active"] is False
 
-
-class _Loc:
-    def __init__(self, rain, level=1, loc_id="z1", name="Zone"):
-        self.id = loc_id
-        self.name = name
-        self.risk_level = level
-        self.lat = 17.39
-        self.lon = 78.47
-        self.explanation = type("E", (), {"rainfall_24h_mm": rain, "rainfall_48h_mm": rain})()
-
-
-def test_floor_logic():
-    assert combine_band("quiet", [{"floor": "watch", "colour": "orange"}]) == "watch"
-    assert combine_band("quiet", [{"floor": "heavy", "colour": "red"}]) == "heavy"
-    assert combine_band("heavy", []) == "heavy"
-    assert rain_band([_Loc(80.0)]) == "heavy"
-    assert combine_band(rain_band([_Loc(10.0)]), [{"floor": "watch"}]) == "watch"
-    assert combine_band(rain_band([_Loc(0.0)]), [{"floor": "heavy"}]) == "heavy"
-    assert combine_band(rain_band([_Loc(80.0)]), []) == "heavy"
-
-
-def test_plan_cache_invalidates_on_new_alert(cap_db, monkeypatch):
-    async def fake_route(*args, **kwargs):
-        return None
-
-    async def fake_units():
-        return []
-
-    monkeypatch.setattr("backend.services.operations_plan.find_evacuation_route", fake_route)
-    monkeypatch.setattr("backend.services.operations_plan.fetch_units", fake_units)
-
-    async def run():
-        from backend.services import operations_plan as plan
-        plan._cache.update(signature=None, at=0.0, payload=None)
-        first = await refresh_operations_plan([_Loc(10.0)], [], force=True)
-        assert first["band"] == "quiet"
-        await _store(_load("alert_hyd_orange.xml"))
-        second = await refresh_operations_plan([_Loc(10.0)], [], force=False)
-        assert second["band"] == "watch"
-        assert second["events"]
-        assert any(event.get("alert_badge") == "IMD alert" for event in second["events"])
-
-    asyncio.run(run())
-
-
-def test_approved_event_needs_review_when_trigger_changes(cap_db, monkeypatch):
-    async def fake_route(*args, **kwargs):
-        return None
-
-    async def fake_units():
-        return []
-
-    monkeypatch.setattr("backend.services.operations_plan.find_evacuation_route", fake_route)
-    monkeypatch.setattr("backend.services.operations_plan.fetch_units", fake_units)
-
-    async def run():
-        from backend.services import operations_plan as plan
-        plan._cache.update(signature=None, at=0.0, payload=None)
-        first = await refresh_operations_plan([_Loc(30.0, level=3)], [], force=True)
-        event_id = first["events"][0]["id"]
-        async with aiosqlite.connect(cap.DB_PATH) as db:
-            async with db.execute("SELECT event_json FROM operations_calendar WHERE id = ?", (event_id,)) as cur:
-                row = await cur.fetchone()
-            event = __import__("json").loads(row[0])
-            event["status"] = "approved"
-            await db.execute(
-                "UPDATE operations_calendar SET event_json = ? WHERE id = ?",
-                (__import__("json").dumps(event), event_id),
-            )
-            await db.commit()
-        await _store(_load("alert_hyd_red.xml"))
-        plan._cache.update(signature=None, at=0.0, payload=None)
-        second = await refresh_operations_plan([_Loc(30.0, level=3)], [], force=True)
-        reviewed = next(event for event in second["events"] if event["id"] == event_id)
-        assert reviewed["status"] == "needs_review"
-        assert reviewed.get("review_reason")
-
-    asyncio.run(run())

@@ -6,7 +6,6 @@ import pytest
 
 from backend.agents.model_evidence import collect_model_forecasts
 from backend.agents.schemas import (
-    OperationsCalendar,
     PredictAgentOutput,
     PrepareAgentOutput,
     RespondAgentOutput,
@@ -416,7 +415,6 @@ async def test_a_system_already_at_cyclone_strength_is_not_scored(monkeypatch):
 async def test_prepare_and_respond_receive_the_same_model_snapshot(monkeypatch, zone):
     evidence = _evidence()
     captured = {}
-    now = datetime.now(timezone.utc)
 
     async def fake_gemini(system_instruction, context, schema):
         captured.setdefault("calls", []).append({
@@ -430,11 +428,6 @@ async def test_prepare_and_respond_receive_the_same_model_snapshot(monkeypatch, 
                 zone_notes=[],
                 readiness_actions=[],
                 readiness_gaps=[],
-                operations_calendar=OperationsCalendar(
-                    valid_from=now,
-                    valid_until=now + timedelta(hours=72),
-                    events=[],
-                ),
             )
         return RespondAgentOutput(
             summary="Respond using heavy-rain probability 0.0081.",
@@ -519,18 +512,12 @@ async def test_agents_receive_the_chosen_replay_snapshot(monkeypatch, zone):
 
     async def fake_gemini(system_instruction, context, schema):
         captured.append(json.loads(context))
-        now = datetime.now(timezone.utc)
         if schema is PrepareAgentOutput:
             return PrepareAgentOutput(
                 summary="Prepare from the replay snapshot.",
                 zone_notes=[],
                 readiness_actions=[],
                 readiness_gaps=[],
-                operations_calendar=OperationsCalendar(
-                    valid_from=now,
-                    valid_until=now + timedelta(hours=72),
-                    events=[],
-                ),
             )
         return RespondAgentOutput(
             summary="Respond from the replay snapshot.",

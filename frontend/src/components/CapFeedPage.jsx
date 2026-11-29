@@ -54,7 +54,7 @@ export default function CapFeedPage({ alertsPayload, onRefresh, loading, onOpenR
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <SummaryCard label="Active district matches" value={activeCount} hint="Verified Greater Hyderabad alerts" icon={ShieldCheck} tone="indigo" />
-          <SummaryCard label="Unverified messages" value={unmatched.length} hint="Text-only area matches; do not raise the floor" icon={AlertTriangle} tone="amber" />
+          <SummaryCard label="Unverified messages" value={unmatched.length} hint="Text-only area matches; not a district match" icon={AlertTriangle} tone="amber" />
           <SummaryCard label="Recent API messages" value={recent.length} hint={`${counts.items_parsed ?? source.items_parsed ?? 0} parsed · ${counts.items_seen ?? source.items_seen ?? 0} seen`} icon={Radio} />
         </div>
 

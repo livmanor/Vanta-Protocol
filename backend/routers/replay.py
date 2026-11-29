@@ -1,4 +1,4 @@
-"""Historical replay endpoint. Never writes incidents, units, SMS, or calendar rows."""
+"""Historical replay endpoint. Never writes incidents, units, or SMS."""
 from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException, Query

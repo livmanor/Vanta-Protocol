@@ -193,7 +193,7 @@ Approves a pre-positioning suggestion.
 
 ## 4. Predict chat
 
-Advisory Groq conversation for the signed-in officer. These routes do not run Prepare or Respond and do not write incidents, units, SMS, or the operations calendar. When `AUTH_REQUIRED=true`, a control-room session is required.
+Advisory Groq conversation for the signed-in officer. These routes do not run Prepare or Respond and do not write incidents, units, or SMS. When `AUTH_REQUIRED=true`, a control-room session is required.
 
 ### `POST /api/agents/predict/conversations`
 

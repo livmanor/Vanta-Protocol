@@ -298,7 +298,7 @@ On the Action screen, select **Predict**. The chat thread sits on that card. Eac
 - Confirm Groq processing on the incident form before Send. If `GROQ_API_KEY` is unset, the chat returns an error and does not fill in a forecast.
 - **New conversation** calls `POST /api/agents/predict/conversations` and clears the thread. `GET /api/agents/predict/conversations/{id}` returns that officer's turns only.
 - **Use this conversation for Run all 3 agents** copies a short transcript into the incident instruction. The officer still confirms both providers and chooses Run. The copy does not dispatch anything.
-- Chat does not run Prepare or Respond and does not write incidents, units, SMS, or the operations calendar.
+- Chat does not run Prepare or Respond and does not write incidents, units, or SMS.
 - Groq sees at most the last 8 turns and about 6,000 characters of prior text. Older turns stay stored until the thread reaches 40 turns. A trimmed call says so on the reply.
 - A relative period such as "yesterday" or "last 7 days" selects that rainfall window. A named month is interpreted the same way as one-shot Predict. Anything else uses the default recent seven-day window, and the reply says which window it used.
 

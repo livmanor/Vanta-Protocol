@@ -8,7 +8,6 @@ import OfficerSignIn from './components/OfficerSignIn';
 import Map from './components/Map';
 import AgentPanel from './components/AgentPanel';
 import WindyOverlay from './components/WindyOverlay';
-import OperationsCalendar from './components/OperationsCalendar';
 import RiskZonePanel from './components/RiskZonePanel';
 import EvacuationPanel from './components/EvacuationPanel';
 import PrepositionPanel from './components/PrepositionPanel';
@@ -27,7 +26,7 @@ import {
   fetchPrepositionSuggestions,
   approvePrepositioning, generateEvacuationRoute, fetchBlockedRoads,
   reportBlockedRoad, fetchZoneWeather, fetchAgentStatus, runAgent,
-  refreshOperationsPlan, logoutOfficer, fetchCapAlerts, fetchReplay,
+  logoutOfficer, fetchCapAlerts, fetchReplay,
   fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport, fetchFeedStatus,
   setUnauthorizedHandler
 } from './api';
@@ -120,7 +119,6 @@ export default function App() {
   const [triageById, setTriageById] = useState({});
   const [blockedRoads, setBlockedRoads] = useState([]);
   const [prepositionSuggestions, setPrepositionSuggestions] = useState([]);
-  const [operationsPlan, setOperationsPlan] = useState(null);
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [capAlerts, setCapAlerts] = useState(null);
   const [portal, setPortal] = useState(() => (readReturnTarget() === 'control-room' ? 'signin' : 'landing')); // landing | citizen | officer | docs | signin
@@ -220,7 +218,6 @@ export default function App() {
           setReplayBanner(replay.banner || 'REPLAY — historical data, not live');
           setRiskZones(Array.isArray(replay.zones) ? replay.zones : []);
           setRiskZonesError('');
-          setOperationsPlan(replay.operations_plan || null);
           setZoneWeather([]);
           setPrepositionSuggestions([]);
         } catch (err) {
@@ -300,7 +297,6 @@ export default function App() {
       } else {
         setPrepositionSuggestions([]);
       }
-      refreshOperationsPlan().then(setOperationsPlan).catch(err => console.error(err));
     } finally {
       setFeedsAttempted(true);
       setLoadingRisk(false);
@@ -1079,7 +1075,6 @@ export default function App() {
 
                 {activeTab === 'preposition' && (
                   <div className="flex flex-col gap-6">
-                    <OperationsCalendar calendar={operationsPlan} model="Rainfall plan" />
                     <PrepositionPanel
                       suggestions={prepositionSuggestions}
                       onApprove={handleApprovePreposition}
@@ -1386,7 +1381,6 @@ export default function App() {
                     setActiveTab('zones');
                   }}
                   riskZones={riskZones}
-                  operationsPlan={operationsPlan}
                 />
 
               </div>

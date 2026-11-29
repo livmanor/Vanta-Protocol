@@ -117,7 +117,7 @@ function NoveltySection() {
         {[
           { title: 'One city, multiple signals', body: 'Urban waterlogging screening, official alerts, earthquake observations, cyclone tracks, and wildfire detections.' },
           { title: 'One clear decision loop', body: 'Monitor → assess → prepare → review. Evidence and freshness stay visible.' },
-          { title: 'One human in control', body: 'No automatic dispatch, SMS, or calendar action. Hazards are never collapsed into a misleading total-risk number.' },
+          { title: 'One human in control', body: 'No automatic dispatch or SMS. Hazards are never collapsed into a misleading total-risk number.' },
         ].map((card) => (
           <div key={card.title} className="rounded-[8px] border border-[#E2E8F0] bg-white p-4">
             <h3 className="text-[14px] font-semibold text-[#0F172A]">{card.title}</h3>
@@ -132,7 +132,7 @@ function NoveltySection() {
           <li><strong className="text-[#0F172A]">Independent hazard scales.</strong> Flood, earthquake, cyclone, and wildfire stay separate. <code className="vp-mono text-[12px]">total_risk_score</code> is always <code className="vp-mono text-[12px]">null</code>.</li>
           <li><strong className="text-[#0F172A]">Evidence before action.</strong> Suggestions include context and source status; AI agents run only on explicit request.</li>
           <li><strong className="text-[#0F172A]">No fabricated activity.</strong> Incidents and units come from real input. Missing or stale feeds stay visibly missing or stale.</li>
-          <li><strong className="text-[#0F172A]">Officer approval gates actions.</strong> No automatic dispatch, SMS, evacuation calendar write, or hazard-action approval.</li>
+          <li><strong className="text-[#0F172A]">Officer approval gates actions.</strong> No automatic dispatch, SMS, or hazard-action approval.</li>
           <li><strong className="text-[#0F172A]">Replay is read-only.</strong> Historical replay is labelled and does not write to live operations.</li>
         </ul>
       </section>

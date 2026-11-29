@@ -1,16 +1,14 @@
 """Historical replay from Open-Meteo archive. Read-only: never writes DB or SMS."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from backend.data_sources.htp_waterlogging import ensure_catalog
 from backend.models import RiskExplanation, RiskZone
 from backend.services.grid import _fetch_archive_weather, compute_risk_grid
-from backend.services.operations_plan import refresh_operations_plan
 from backend.services.risk_engine import score_observations
 
-IST = timezone(timedelta(hours=5, minutes=30))
 BANNER = "REPLAY — historical data, not live"
 
 
@@ -78,15 +76,6 @@ async def build_replay(day: date) -> dict[str, Any]:
             )
         )
 
-    as_of = datetime(day.year, day.month, day.day, 12, 0, tzinfo=IST)
-    plan = await refresh_operations_plan(
-        zones,
-        grid.cells,
-        force=True,
-        persist=False,
-        as_of=as_of,
-        use_cap=False,
-    )
     return {
         "mode": "replay",
         "date": day_s,
@@ -94,5 +83,4 @@ async def build_replay(day: date) -> dict[str, Any]:
         "writes": False,
         "zones": [zone.model_dump() for zone in zones],
         "grid": grid.model_dump(),
-        "operations_plan": plan,
     }

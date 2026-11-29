@@ -3,7 +3,7 @@
 Turns are stored in SQLite for the signed-in officer. Each Groq call receives
 the same live snapshot as a one-shot Predict run, plus a capped window of
 earlier turns. This module does not run Prepare or Respond and does not write
-incidents, units, SMS, or the operations calendar.
+incidents, units, or SMS.
 """
 
 from __future__ import annotations

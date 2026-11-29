@@ -187,13 +187,6 @@ export async function importContacts(contacts) {
   return payload;
 }
 
-export async function decideCalendarEvent(eventId, decision) {
-  const res = await apiFetch(`/operations-calendar/${encodeURIComponent(eventId)}?decision=${decision}`, { method: 'PATCH' });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(payload.detail || 'Could not update calendar decision');
-  return payload;
-}
-
 export async function fetchSosLogs() {
   const res = await apiFetch('/sos/logs');
   if (!res.ok) throw new Error('Could not load SOS logs');
@@ -492,16 +485,6 @@ export async function generateEvacuationRoute(zoneId, zoneName, lat, lng) {
   if (!res.ok) {
     const detail = payload.detail;
     throw new Error(typeof detail === 'string' ? detail : `HTTP ${res.status}: Failed to generate evacuation route`);
-  }
-  return payload;
-}
-
-export async function refreshOperationsPlan() {
-  const res = await apiFetch('/operations-calendar/refresh', { method: 'POST' });
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const detail = payload.detail;
-    throw new Error(typeof detail === 'string' ? detail : 'Could not draft the operations calendar');
   }
   return payload;
 }

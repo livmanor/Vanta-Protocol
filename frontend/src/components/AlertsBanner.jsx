@@ -9,13 +9,13 @@ const tone = {
 };
 
 function whyFloor(alert) {
-  if (alert.floor === 'heavy') {
-    return 'Red CAP severity floor raises the operations band to heavy even if Open-Meteo rain is lower.';
+  if (alert.floor === 'heavy' || alert.colour === 'red') {
+    return 'Red CAP alert for Greater Hyderabad. Listed for the officer. It does not dispatch anyone.';
   }
-  if (alert.floor === 'watch') {
-    return 'Orange CAP severity floor raises the operations band to watch even if Open-Meteo rain is lower.';
+  if (alert.floor === 'watch' || alert.colour === 'orange') {
+    return 'Orange CAP alert for Greater Hyderabad. Listed for the officer. It does not dispatch anyone.';
   }
-  return 'Yellow/green CAP alerts are context only and do not raise the operations band.';
+  return 'Yellow or green CAP alerts are context only.';
 }
 
 function matchLabel(match) {
@@ -131,7 +131,7 @@ export default function AlertsBanner({ alertsPayload, onOpenRadar, onRefresh, lo
           <div>
             <b>CAP alert feed is stale.</b> Last success{' '}
             {source.last_success_at ? new Date(source.last_success_at).toLocaleString() : 'unknown'}.
-            Unexpired matched alerts still apply their floor.
+            Unexpired matched alerts stay listed.
           </div>
         </div>
       )}
@@ -148,7 +148,7 @@ export default function AlertsBanner({ alertsPayload, onOpenRadar, onRefresh, lo
           </div>
         ) : unmatched.length > 0 ? (
           <div className="rounded-[6px] border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] text-slate-800">
-            <b>Possible alerts (unverified).</b> {unmatched.length} message(s) have text areas only and no LGD district code, so they do not raise the operations floor.
+            <b>Possible alerts (unverified).</b> {unmatched.length} message(s) have text areas only and no LGD district code, so they are not a district match.
             <div className="mt-2 flex flex-col gap-2">
               {unmatched.slice(0, 5).map((alert) => (
                 <AlertCard key={alert.identifier} alert={alert} compact />
