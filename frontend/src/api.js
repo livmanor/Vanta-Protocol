@@ -36,6 +36,26 @@ export function setCitizenToken(token) {
   }
 }
 
+let unauthorizedHandler = null;
+let unauthorizedArmed = true;
+
+/** Officer API 401s call this once so the control room can return to sign-in. */
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorized() {
+  if (!unauthorizedArmed || typeof unauthorizedHandler !== 'function') return;
+  unauthorizedArmed = false;
+  try {
+    unauthorizedHandler();
+  } finally {
+    window.setTimeout(() => {
+      unauthorizedArmed = true;
+    }, 1500);
+  }
+}
+
 async function apiFetch(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   const useCitizen = Boolean(options.citizen);
@@ -47,12 +67,17 @@ async function apiFetch(path, options = {}) {
   if (options.body && !headers['Content-Type'] && !isFormData) {
     headers['Content-Type'] = 'application/json';
   }
-  const { citizen: _citizenFlag, ...fetchOptions } = options;
+  const { citizen: _citizenFlag, allow401, ...fetchOptions } = options;
   const res = await fetch(`${API_BASE}${path}`, {
     ...fetchOptions,
     headers,
     credentials: 'include',
   });
+  const isLogin = path === '/auth/login' || path.startsWith('/auth/login?');
+  if (res.status === 401 && !allow401 && !useCitizen && !isLogin) {
+    setStoredToken('');
+    notifyUnauthorized();
+  }
   return res;
 }
 
@@ -93,8 +118,11 @@ export async function logoutOfficer() {
 }
 
 export async function fetchCurrentOfficer() {
-  const res = await apiFetch('/auth/me');
-  if (res.status === 401) return null;
+  const res = await apiFetch('/auth/me', { allow401: true });
+  if (res.status === 401) {
+    setStoredToken('');
+    return null;
+  }
   if (!res.ok) throw new Error('Could not load the signed-in officer');
   return res.json();
 }

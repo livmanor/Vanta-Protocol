@@ -1,4 +1,4 @@
-"""Require a valid local session when AUTH_REQUIRED is true."""
+"""Require a valid local officer session. Unsigned access is AUTH_DEV_BYPASS only."""
 
 from __future__ import annotations
 

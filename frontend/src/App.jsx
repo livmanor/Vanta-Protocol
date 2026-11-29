@@ -4,6 +4,7 @@ import {
   ShieldAlert, Trash2, Wind, Radio
 } from 'lucide-react';
 import Landing from './components/Landing';
+import OfficerSignIn from './components/OfficerSignIn';
 import Map from './components/Map';
 import AgentPanel from './components/AgentPanel';
 import WindyOverlay from './components/WindyOverlay';
@@ -27,7 +28,7 @@ import {
   approvePrepositioning, generateEvacuationRoute, fetchBlockedRoads,
   reportBlockedRoad, fetchZoneWeather, fetchAgentStatus, runAgent, runAllAgents,
   refreshOperationsPlan, logoutOfficer, fetchCapAlerts, fetchReplay,
-  fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport
+  fetchUnifiedHazards, fetchCitizenReports, reviewCitizenReport, setUnauthorizedHandler
 } from './api';
 
 const VIEW_NAV = [
@@ -42,12 +43,28 @@ const ACTION_NAV = [
 const HIGH_SEVERITY = new Set(['severe', 'extreme']);
 const isDemoMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
 
+function readReturnTarget() {
+  try {
+    return new URLSearchParams(window.location.search).get('next') || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeReturnTarget(next) {
+  const url = new URL(window.location.href);
+  if (next) url.searchParams.set('next', next);
+  else url.searchParams.delete('next');
+  const search = url.searchParams.toString();
+  window.history.replaceState({}, '', `${url.pathname}${search ? `?${search}` : ''}${url.hash}`);
+}
+
 function isHighSeverityAlert(alert) {
   return HIGH_SEVERITY.has(String(alert?.severity || '').trim().toLowerCase());
 }
 
 export default function App() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [riskZones, setRiskZones] = useState([]);
   const [riskZonesError, setRiskZonesError] = useState('');
   const [zoneWeather, setZoneWeather] = useState([]);
@@ -65,7 +82,7 @@ export default function App() {
   const [operationsPlan, setOperationsPlan] = useState(null);
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [capAlerts, setCapAlerts] = useState(null);
-  const [portal, setPortal] = useState('landing'); // landing | citizen | officer | docs
+  const [portal, setPortal] = useState(() => (readReturnTarget() === 'control-room' ? 'signin' : 'landing')); // landing | citizen | officer | docs | signin
   const [citizenReports, setCitizenReports] = useState([]);
   const [selectedCitizenReport, setSelectedCitizenReport] = useState(null);
 
@@ -450,6 +467,13 @@ export default function App() {
   const pendingApprovals = prepositionSuggestions.length;
   const aiEngineOnline = Boolean(agentStatus?.configured || agentStatus?.groq_configured);
 
+  const openSignIn = useCallback((next = 'control-room') => {
+    writeReturnTarget(next);
+    setEntered(false);
+    setMode(null);
+    setPortal('signin');
+  }, []);
+
   const handleLogout = async () => {
     try {
       await logoutOfficer();
@@ -462,7 +486,16 @@ export default function App() {
     setMode(null);
     setAlertBanner(null);
     seenAlertIdsRef.current = null;
+    writeReturnTarget(null);
   };
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setOfficer(null);
+      openSignIn('control-room');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [openSignIn]);
 
   const handleReviewCitizenReport = async (reportId, decision) => {
     try {
@@ -512,10 +545,32 @@ export default function App() {
     );
   }
 
+  if (portal === 'signin') {
+    return (
+      <OfficerSignIn
+        onBack={() => {
+          writeReturnTarget(null);
+          setPortal('landing');
+        }}
+        onSuccess={(me) => {
+          setOfficer(me);
+          writeReturnTarget(null);
+          setPortal('officer');
+          setEntered(true);
+        }}
+      />
+    );
+  }
+
   if (!entered) {
     return (
       <Landing
-        onEnter={() => { setPortal('officer'); setEntered(true); }}
+        onEnter={(session) => {
+          if (session) setOfficer(session);
+          setPortal('officer');
+          setEntered(true);
+        }}
+        onRequestSignIn={() => openSignIn('control-room')}
         onAuthenticated={setOfficer}
         onCitizenPortal={() => setPortal('citizen')}
         onDocs={() => setPortal('docs')}

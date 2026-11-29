@@ -24,6 +24,7 @@ def require_officer(request: Request) -> OfficerIdentity:
     officer = get_optional_officer(request)
     if officer is not None:
         return officer
+    # AUTH_DEV_BYPASS is the only way an unsigned request receives this shared id.
     if not auth_required():
         return OfficerIdentity(
             id="local-dev",

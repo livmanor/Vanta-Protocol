@@ -53,13 +53,12 @@ async def test_predict_live_returns_none_when_model_missing(tmp_path):
         assert res is None
 
 
-def test_predict_rain_endpoint_returns_503_when_model_missing(tmp_path, monkeypatch):
+def test_predict_rain_endpoint_returns_503_when_model_missing(tmp_path, monkeypatch, officer_headers):
     global_cache.clear()
-    monkeypatch.setenv("AUTH_REQUIRED", "false")
     missing_path = tmp_path / "nonexistent_model.joblib"
     with patch.object(ml_model, "_BUNDLE_PATH", missing_path), patch.object(ml_model, "_bundle", None):
         with TestClient(app) as client:
-            resp = client.get("/api/predict/rain")
+            resp = client.get("/api/predict/rain", headers=officer_headers)
             assert resp.status_code == 503
             body = resp.json()
             assert body["trained"] is False

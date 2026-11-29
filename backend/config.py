@@ -60,7 +60,10 @@ class Settings(BaseSettings):
     DATABASE_PATH: str = "vanta.db"
 
     # Local officer login. Passwords are bcrypt-hashed in SQLite; never logged.
+    # AUTH_REQUIRED stays true. Setting it false does not open officer routes.
     AUTH_REQUIRED: bool = True
+    # Opt-in unsigned access for local scripts. Default off. Startup logs a warning when on.
+    AUTH_DEV_BYPASS: bool = False
     BOOTSTRAP_OFFICER_USERNAME: str = ""
     BOOTSTRAP_OFFICER_PASSWORD: Optional[SecretStr] = None
     BOOTSTRAP_OFFICER_DISPLAY_NAME: str = "Watch Officer"

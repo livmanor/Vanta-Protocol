@@ -19,7 +19,8 @@ def replay_env(monkeypatch, tmp_path):
     db_path = tmp_path / "replay.db"
     monkeypatch.setattr(settings, "DATABASE_PATH", str(db_path))
     monkeypatch.setattr(db_module, "DB_PATH", str(db_path))
-    monkeypatch.setattr(settings, "AUTH_REQUIRED", False)
+    monkeypatch.setattr(settings, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(settings, "AUTH_DEV_BYPASS", False)
     htp.reset_state_for_tests()
     asyncio.run(db_module.init_db())
 
@@ -83,10 +84,10 @@ def _table_counts(db_path) -> dict:
     return asyncio.run(_run())
 
 
-def test_replay_returns_heavy_band_and_writes_nothing(replay_env):
+def test_replay_returns_heavy_band_and_writes_nothing(replay_env, officer_headers):
     before = _table_counts(replay_env)
     client = TestClient(app)
-    response = client.get("/api/replay", params={"date": "2024-09-01"})
+    response = client.get("/api/replay", params={"date": "2024-09-01"}, headers=officer_headers)
     assert response.status_code == 200
     payload = response.json()
     assert payload["mode"] == "replay"

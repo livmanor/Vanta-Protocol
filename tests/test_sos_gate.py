@@ -6,12 +6,12 @@ from backend.main import app
 client = TestClient(app)
 
 
-def test_sos_requires_explicit_officer_approval():
-    missing = client.post("/api/sos/send", json={
+def test_sos_requires_explicit_officer_approval(officer_headers):
+    missing = client.post("/api/sos/send", headers=officer_headers, json={
         "contact_ids": ["contact-1"],
         "message": "Move to higher ground.",
     })
-    refused = client.post("/api/sos/send", json={
+    refused = client.post("/api/sos/send", headers=officer_headers, json={
         "contact_ids": ["contact-1"],
         "message": "Move to higher ground.",
         "officer_approved": False,
