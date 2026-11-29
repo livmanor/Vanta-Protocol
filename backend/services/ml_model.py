@@ -146,7 +146,7 @@ async def predict_live() -> dict | None:
             last_row = last_row.copy()
             last_row[col] = 0.0
 
-    X = last_row[features].fillna(0.0).infer_objects(copy=False)
+    X = last_row[features].fillna(0.0)
 
     try:
         rain_mm = float(np.expm1(bundle["regressor"].predict(X))[0])

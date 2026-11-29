@@ -306,36 +306,36 @@ Control-room endpoints require a session when `AUTH_REQUIRED=true`. Health and S
 - Text-only CAP area matches without an LGD district code remain unverified and do not raise the operations floor.
 - Estimates, risk levels, and triage rankings are model outputs, not confirmed facts. Review their source and explanation.
 - Current label status: **32 sourced positives / 5 events / 0 verified negatives**. There is no fitted binary flood classifier; evaluation is event-day only.
-- **Next-day rainfall forecaster (separate from flood classification):** `scripts/train_rainfall_forecaster.py` trains a `GradientBoostingRegressor` (log1p mm) and `GradientBoostingClassifier` (heavy rain ≥ 15.6 mm) on Open-Meteo ERA5 archive data for Hyderabad (lat 17.385, lon 78.4867), covering 2015-01-01 to 2026-11-22 (4,313 feature rows after lag engineering; train < 2024-01-01, test ≥ 2024-01-01 with 38 heavy-rain days). It predicts **next-day rainfall and heavy-rain probability only — not urban flooding.** The model is saved to `models/rainfall/model.joblib` only when it beats *both* persistence and day-of-year climatology MAE **and** climatology PR-AUC on the held-out test set.
+- **Next-day rainfall forecaster (separate from flood classification):** `scripts/train_rainfall_forecaster.py` trains a `GradientBoostingRegressor` (log1p mm) and `GradientBoostingClassifier` (heavy rain ≥ 15.6 mm) on Open-Meteo ERA5 archive data for Hyderabad (lat 17.385, lon 78.4867), covering 2015-01-01 to 2026-11-24 (4,315 feature rows; the saved model is fit on the 3,257 days before 2024-01-01 and tested on 1,058 days with 38 heavy-rain days). It predicts **next-day rainfall and heavy-rain probability only — not urban flooding.** The model is saved to `models/rainfall/model.joblib` only when it beats *both* persistence and day-of-year climatology MAE **and** climatology PR-AUC on the held-out test set.
 
   **Test metrics vs. baselines (pre-2024 model evaluated on 2024+ test set):**
 
   | Metric | Model | Persistence | Climatology |
   |:--|:--|:--|:--|
-  | MAE (all days) | **1.921 mm** | 2.790 mm | 2.593 mm |
-  | MAE (heavy days only, ≥15.6 mm) | 19.325 mm | — | 18.914 mm |
-  | PR-AUC (heavy rain) | **0.1389** (95% CI: 0.079–0.230) | — | 0.0595 |
-  | Brier score | **0.0351** | — | 0.0368 |
-  | ROC-AUC | **0.8376** (95% CI: 0.774–0.906) | — | — |
+  | MAE (all days) | **1.905 mm** | 2.323 mm | 2.589 mm |
+  | MAE (heavy days only, ≥15.6 mm) | **18.563 mm** | — | 18.914 mm |
+  | PR-AUC (heavy rain) | **0.203** (95% CI: 0.086–0.390) | — | 0.059 |
+  | Brier score | **0.0342** | — | 0.0367 |
+  | ROC-AUC | **0.845** (95% CI: 0.782–0.908) | — | — |
 
-  **5-fold expanding-window CV (full history):** MAE 2.020 ± 0.386 mm, PR-AUC 0.186 ± 0.067, ROC-AUC 0.849 ± 0.021.
+  **5-fold expanding-window CV (diagnostic only; not the shipped fit):** MAE 1.988 ± 0.401 mm, PR-AUC 0.221 ± 0.067, ROC-AUC 0.860 ± 0.019.
 
   **Threshold table (test set, classifier):**
 
   | Threshold | Precision | Recall | F1 | Warnings | TP | FP | Missed |
   |:--|:--|:--|:--|:--|:--|:--|:--|
-  | 0.05 | 0.134 | 0.474 | 0.209 | 134 | 18 | 116 | 20 |
-  | 0.10 | 0.192 | 0.368 | 0.252 | 73 | 14 | 59 | 24 |
-  | 0.20 | 0.282 | 0.289 | 0.286 | 38 | 11 | 27 | 27 |
-  | 0.30 | 0.333 | 0.132 | 0.189 | 15 | 5 | 10 | 33 |
-  | 0.50 | 0.333 | 0.053 | 0.091 | 6 | 2 | 4 | 36 |
+  | 0.05 | 0.158 | 0.553 | 0.246 | 133 | 21 | 112 | 17 |
+  | 0.10 | 0.182 | 0.368 | 0.243 | 77 | 14 | 63 | 24 |
+  | 0.20 | 0.270 | 0.263 | 0.267 | 37 | 10 | 27 | 28 |
+  | 0.30 | 0.259 | 0.184 | 0.215 | 27 | 7 | 20 | 31 |
+  | 0.50 | 0.333 | 0.132 | 0.189 | 15 | 5 | 10 | 33 |
 
   **Known limitations:**
   - Trained on ERA5 reanalysis (`archive-api.open-meteo.com`); live inference fetches recent days from `api.open-meteo.com/v1/forecast` — minor train/serve source differences apply.
-  - `precipitation_probability_max` is NaN in archive (filled as 0 during training) but populated (~25%) in the live forecast API — a known feature mismatch; documented in `docs/MODEL_TRAINING_GUIDE.md`.
-  - Heavy-day MAE (19.3 mm) is marginally worse than climatology (18.9 mm) — the classifier catches events, the regressor under-estimates peak amounts.
+  - `precipitation_probability_max` is not a model feature. The API still returns Open-Meteo's own probability beside the forecast.
+  - Heavy-day MAE on this split is 18.56 mm versus climatology 18.91 mm. The margin is small, and peak cloudbursts are still underestimated. See `models/rainfall/report.md`.
   - Daily grid totals cannot resolve sub-daily urban cloudbursts.
-  - The model is refit on all data before saving; reported metrics come from the pre-2024 split only (documented in `metrics.json`).
+  - The saved file is the pre-2024 model that was evaluated. It is not refit on the test years (`refit_on_all_data: false`).
 
   **Commands:**
   ```bash
