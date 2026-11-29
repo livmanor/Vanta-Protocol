@@ -6,7 +6,9 @@ Endpoints:
   GET /api/predict/hazards/heatwave     -> heatwave ML (next-day IMD plains criteria)
   GET /api/predict/hazards/cyclone      -> cyclone intensification ML (live-fix scoring)
 
-All endpoints return 503 when the model bundle is absent (not trained / gate failed).
+Heavy rain and cyclone return 503 when that model bundle is absent.
+Heat wave returns 200: the evaluated ERA5 heat-stress model when it is loaded,
+otherwise a rule-based IMD 40 C screen (method=rule_based, not a probability).
 Results are cached for ~1 hour in global_cache.
 """
 from __future__ import annotations
@@ -33,9 +35,17 @@ _503 = lambda name, reason="Model not trained / gate not passed.": JSONResponse(
 
 
 @router.get("/hazards/rain")
-async def hazard_rain():
-    """ML next-day heavy-rain probability (>= 15.6 mm). Cached 1 h."""
-    result = await predict_heavy_rain()
+async def hazard_rain(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD for a read-only archive replay."),
+):
+    """ML next-day heavy-rain probability (>= 15.6 mm). Cached 1 h for the default live call."""
+    try:
+        result = await predict_heavy_rain(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
         return _503("heavy_rain",
                     "Heavy-rain model not available. Run: python scripts/train_hazard_models.py --hazard rain")
@@ -43,19 +53,25 @@ async def hazard_rain():
 
 
 @router.get("/hazards/heatwave")
-async def hazard_heatwave():
-    """ML next-day heatwave probability (IMD plains criteria). Cached 1 h.
+async def hazard_heatwave(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD for a read-only archive replay."),
+):
+    """Next-day heat stress. Cached 1 h.
 
-    Returns 503 if the model gate failed (too few historic events).
-    The rule-based heatwave score in /api/risk-zones remains the primary signal.
+    200 with method=ml when the ERA5 heat-stress model is loaded.
+    200 with method=rule_based (IMD 40 C forecast screen, probability null) when it is not.
+    503 only when the weather fetch fails.
     """
-    result = await predict_heatwave()
+    try:
+        result = await predict_heatwave(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result is None:
-        return _503("heatwave",
-                    "Heatwave model not available. The IMD strict criteria has only 18 events over 31 years — "
-                    "the gate requires >= 30 train events. Use --heat-tmax 38 --heat-departure 3 --force-save "
-                    "or wait for more data. Rule-based heatwave screening is active in /api/risk-zones.")
-    return {**result, "trained": True}
+        return _503("heatwave", "Heat forecast unavailable because the weather fetch failed.")
+    return result
 
 
 @router.get("/hazards/cyclone")
@@ -76,8 +92,10 @@ async def hazard_cyclone(
 ):
     """ML cyclone intensification probability for a live North-Indian-Ocean fix.
 
-    Pass wind_kt (and optionally other fix parameters) to score a live system.
-    Without wind_kt, returns model metadata and 'no active system' status.
+    Pass wind_kt, lat, and lon to score a system. Distance to land is computed
+    from lat/lon unless dist2land_km is passed. Omitted pressure and motion
+    fields are not invented; they are imputed and confidence is low.
+    Without wind_kt, returns model metadata and no active system.
     """
     result = await predict_cyclone(
         wind_kt=wind_kt, pres_hpa=pres_hpa, lat=lat, lon=lon,
@@ -92,21 +110,27 @@ async def hazard_cyclone(
 
 
 @router.get("/hazards")
-async def hazard_summary():
-    """Summary of all three ML hazard predictions. Cached 1 h each."""
-    rain = await predict_heavy_rain()
-    heat = await predict_heatwave()
-    cyc = await predict_cyclone()   # no active system — returns model meta
+async def hazard_summary(
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    date: Optional[str] = Query(None, description="Past IST day YYYY-MM-DD. Rain and heat replay from the archive. Cyclone stays on the live feed."),
+):
+    """Summary of all three ML hazard predictions. Cached 1 h each for the default live call."""
+    try:
+        rain = await predict_heavy_rain(lat=lat, lng=lng, on_date=date)
+        heat = await predict_heatwave(lat=lat, lng=lng, on_date=date)
+    except ValueError as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    cyc = await predict_cyclone()
     return {
         "heavy_rain": {**(rain or {}), "trained": rain is not None},
-        "heatwave": {
-            **(heat or {}),
-            "trained": heat is not None,
-            "unavailable_reason": (
-                None if heat is not None else
-                "Heatwave model gate failed: only 18 IMD-criteria events in 31 years. "
-                "Rule-based heatwave screening remains active in /api/risk-zones."
-            ),
+        "heatwave": heat or {
+            "hazard": "heatwave",
+            "trained": False,
+            "method": "rule_based",
+            "p_event": None,
+            "note": "Heat forecast unavailable because the weather fetch failed.",
         },
         "cyclone": {**(cyc or {}), "trained": cyc is not None},
     }

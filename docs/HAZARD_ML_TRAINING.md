@@ -11,7 +11,7 @@ Outputs per hazard in `models/heavy_rain/`, `models/heatwave/`, `models/cyclone/
 | Hazard | Event (label) | Data |
 |---|---|---|
 | Heavy rain | rain on day t+1 ≥ 15.6 mm (`--heavy-mm 64.5` for strict IMD "heavy") | Open-Meteo ERA5 daily + hourly-derived humidity, dew point, pressure, cloud, wet-bulb, soil moisture, 1995→today |
-| Heat wave | day t+1 meets IMD plains criteria: Tmax ≥ 40 °C **and** ≥ 4.5 °C above normal, or Tmax ≥ 45 °C | same ERA5 table; normals from training years only |
+| Heat stress | day t+1 on the ERA5 cell: Tmax ≥ 35 °C **and** ≥ 3 °C above the training-year day-of-year normal (or Tmax ≥ 45 °C). **Not an IMD declaration.** The IMD plains rule has 18 days in 1995–2020 and none in 2021–2026 on this cell, so it cannot be tested. | same ERA5 table; normals from training years only, and those same normals are stored in the bundle for live scoring |
 | Cyclone | NI-basin system currently < 34 kt reaches ≥ 34 kt (Cyclonic Storm) within 24 h | NOAA IBTrACS v04r01, IMD winds, seasons ≥ 1990 |
 
 ## Why the metrics are trustworthy
@@ -25,8 +25,12 @@ Outputs per hazard in `models/heavy_rain/`, `models/heatwave/`, `models/cyclone/
 Events are rare (≈1–3 % of days), so accuracy is ~97–99 % even for "never alert". Use PR-AUC, Brier skill and precision/recall. If a CI is wide, the test window has few events — extend `--start` back or lower `--test-years`.
 
 ## If a hazard stops with "only N events"
-Heat: the script prints event-day counts for alternative definitions; rerun with e.g. `--heat-tmax 38 --heat-departure 3`.
+Heat: `--heat-definition imd` is the station rule and currently stops, because the test years have zero IMD days. The shipped definition is `--heat-definition era5-stress` (the default). Do not call its output an IMD heat wave. Its test PR-AUC interval overlaps persistence.
 Rain: lower `--heavy-mm`. Cyclone: lower `--cyclone-test-seasons`.
+
+Live heavy-rain and heat scoring use the training grid cell (17.385, 78.4867), not `settings.DEFAULT_LAT`. Missing soil moisture and wet-bulb stay missing so the median imputer can fill them.
+
+Cyclone scoring requires `wind_kt`, `lat`, and `lon`. Distance to land is computed from a Natural Earth 50m mask unless the caller passes `dist2land_km`. Omitted pressure and motion fields are imputed and the response is `confidence=low`. They are not replaced with invented constants.
 
 ## Using a model
 ```python

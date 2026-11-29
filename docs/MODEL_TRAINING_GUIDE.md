@@ -12,7 +12,7 @@ When data contains only positive labels, the system **honestly refuses** to fit 
 
 ## 2. Current Label Status (Audit Facts)
 
-- **Dataset Path:** [`data/hyderabad_events.csv`](file:///d:/Hackathons/Hackathons/Vanta-Protocol/venda/data/hyderabad_events.csv)
+- **Dataset Path:** `data/labels/hyderabad_events.csv`
 - **Total Rows:** 38 (6 template seeds + 32 real historical flood points)
 - **Positive Labels (`label=1`):** 32
 - **Negative Labels (`label=0`):** **0**
@@ -63,13 +63,19 @@ Humans or field officers must verify locations that received $\ge 50\text{ mm}$ 
 
 ## 5. Training Pipeline Execution
 
-Once $\ge 10$ verified negatives across $\ge 2$ events are present:
+There is no flood classifier in this repository. The command below checks the gate and exits 2. It does not write `models/flood/`.
 
 ```bash
-python scripts/train_model.py --data data/hyderabad_events.csv --out models/flood/
+python scripts/train_model.py --data data/labels/hyderabad_events.csv --out models/flood/
+python scripts/train_model.py loeo
+python scripts/train_model.py event_day_eval
 ```
 
-### Required Training & Evaluation Pipeline:
+`event_day_eval` ranks transparent rainfall rules on the 2025 monsoon at the labelled locations. Unlabelled days stay unlabelled, so the report has alert rate and event recall, not precision. The product a judge sees in the app is the rule-based flood screen in `backend/services/risk_engine.py` (`method=rule_based`).
+
+### What a future classifier would have to report
+
+These requirements apply only after the gate is actually open. Nothing below is fitted today.
 1. **Cross-Validation:** `StratifiedGroupKFold(n_splits=5)` grouped strictly by `event_id` to prevent spatial-temporal leakage across events.
 2. **Baselines:**
    - Heuristic rule-based baseline (current engine)
@@ -102,15 +108,16 @@ Next-day daily precipitation (`rain_next_mm`, via `GradientBoostingRegressor` on
 | Source (primary) | `archive-api.open-meteo.com/v1/archive` (ERA5 reanalysis) |
 | Source (attempted) | `historical-forecast-api.open-meteo.com` → HTTP 400 for 2015 start; works from 2022 onward in 1-year chunks |
 | Location | Hyderabad, India — lat `17.385`, lon `78.4867` |
-| Raw date range | `2015-01-01` → `2026-11-22` (4,344 days) |
-| After lag engineering | 4,313 rows |
-| Train split | `< 2024-01-01` → 3,257 days, 127 heavy days |
-| Test split | `≥ 2024-01-01` → 1,056 days, 38 heavy days |
+| Raw date range | `2015-01-01` → `2026-11-24` (4,346 days) |
+| After lag engineering | 4,315 rows |
+| Train split | `< 2024-01-01` → 3,257 days, 127 heavy days. This is the fit that is saved. |
+| Test split | `≥ 2024-01-01` → 1,058 days, 38 heavy days |
+| Features | 22, including `rain_0d` (today's rain, known at issue time). `precipitation_probability_max` is not a feature. |
 | Heavy-rain threshold | `HEAVY_MM = 15.6 mm/day` |
-| Target leakage prevention | All lag features use `shift(1)`; target is tomorrow's value via `shift(-1)` |
+| Target leakage prevention | `rain_0d` is day t. Older windows use `shift(1)`. The target is day t+1 via `shift(-1)`. |
 
 > [!IMPORTANT]
-> The saved `model.joblib` is **refit on all available data** after the test-set evaluation passes the gate. The metrics in `metrics.json` (and reported below) come from the **pre-2024 model only** (`"test_metrics_source": "pre_2024_model_only"`, `"refit_on_all_data": true`). Never report refit-model performance as test performance.
+> The saved `model.joblib` **is** the pre-2024 model that produced the test metrics (`"refit_on_all_data": false`, `"shipped_model": "pre_2024_evaluated_model"`). It is not refit on the test years.
 
 ### 6.3 Test-set metrics vs. baselines
 
@@ -120,77 +127,69 @@ All metrics are computed on the **2024-01-01 onward** test split using the model
 
 | Metric | Model | Persistence baseline | Climatology baseline |
 |:--|:--|:--|:--|
-| MAE (all days) | **1.921 mm** ✓ | 2.790 mm | 2.593 mm |
-| MAE (heavy-rain days only, ≥ 15.6 mm) | 19.325 mm ✗ | — | 18.914 mm |
+| MAE (all days) | **1.905 mm** | 2.323 mm (today's rain) | 2.589 mm |
+| MAE (heavy-rain days only, ≥ 15.6 mm) | **18.563 mm** | — | 18.914 mm |
 
 > [!NOTE]
-> Heavy-day MAE being slightly worse than climatology is **expected and honest**: the classifier identifies the event, but the regressor under-estimates peak rainfall amounts on the heaviest individual days. Average MAE (all days) hides this, so both are reported.
+> Persistence is today's observed rain (`rain_0d`), not the day before. Heavy-day MAE beats climatology on this split by a small margin (18.56 vs 18.91). The regressor still underestimates individual cloudbursts; do not quote all-day MAE as peak-rain skill.
 
 #### Classification (heavy-rain flag)
 
 | Metric | Model | Climatology baseline |
 |:--|:--|:--|
-| PR-AUC | **0.1389** (95% CI: 0.079–0.230) | 0.0595 |
-| Brier score | **0.0351** | 0.0368 |
-| ROC-AUC | **0.8376** (95% CI: 0.774–0.906) | — |
+| PR-AUC | **0.203** (95% CI: 0.086–0.390) | 0.059 |
+| Brier score | **0.0342** | 0.0367 |
+| ROC-AUC | **0.845** (95% CI: 0.782–0.908) | — |
 
-The 95% CI lower bound for PR-AUC (0.079) exceeds climatology (0.060), so the model's advantage is statistically meaningful even with only 38 heavy-rain days. CIs are computed with 1000 month-block bootstrap resamples.
+The PR-AUC interval's lower bound (0.086) is above climatology (0.059). There are only 38 heavy test days, so the interval is wide. CIs are 1000 month-block bootstrap resamples.
 
 #### Threshold table (classifier, test set)
 
 | Threshold | Precision | Recall | F1 | Warnings | TP | FP | Missed |
 |:--|:--|:--|:--|:--|:--|:--|:--|
-| 0.05 | 0.134 | 0.474 | 0.209 | 134 | 18 | 116 | 20 |
-| 0.10 | 0.192 | 0.368 | 0.252 | 73 | 14 | 59 | 24 |
-| 0.20 | 0.282 | 0.289 | 0.286 | 38 | 11 | 27 | 27 |
-| 0.30 | 0.333 | 0.132 | 0.189 | 15 | 5 | 10 | 33 |
-| 0.50 | 0.333 | 0.053 | 0.091 | 6 | 2 | 4 | 36 |
+| 0.05 | 0.158 | 0.553 | 0.246 | 133 | 21 | 112 | 17 |
+| 0.10 | 0.182 | 0.368 | 0.243 | 77 | 14 | 63 | 24 |
+| 0.20 | 0.270 | 0.263 | 0.267 | 37 | 10 | 27 | 28 |
+| 0.30 | 0.259 | 0.184 | 0.215 | 27 | 7 | 20 | 31 |
+| 0.50 | 0.333 | 0.132 | 0.189 | 15 | 5 | 10 | 33 |
 
-Threshold 0.20 gives the best F1 (0.286) on this test set; threshold 0.10 gives the best recall (0.368, misses 24/38 events) with manageable false alarms.
+Threshold 0.20 has the best F1 on this test set (0.267). Threshold 0.05 catches 21 of 38 heavy days and also issues 112 false alarms.
 
 #### 5-fold expanding-window time-series cross-validation (full history)
 
 | Metric | Mean | Std |
 |:--|:--|:--|
-| MAE | 2.020 mm | ± 0.386 |
-| PR-AUC | 0.186 | ± 0.067 |
-| ROC-AUC | 0.849 | ± 0.021 |
+| MAE | 1.988 mm | ± 0.401 |
+| PR-AUC | 0.221 | ± 0.067 |
+| ROC-AUC | 0.860 | ± 0.019 |
 
 CV results are stable (ROC-AUC std ≈ 0.02), suggesting the 2024+ test result is not an outlier.
 
 ### 6.4 Saving gate
 
 The model is saved **only if** all three conditions are met on the test set:
-1. Model MAE < persistence MAE (2.790 mm)  
-2. Model MAE < climatology MAE (2.593 mm)  
-3. Model PR-AUC > climatology PR-AUC (0.0595)
+1. Model MAE < persistence MAE (2.323 mm on this run)
+2. Model MAE < climatology MAE (2.589 mm)
+3. Model PR-AUC > climatology PR-AUC (0.059)
 
 Otherwise the script prints `"did NOT beat baselines"` and writes nothing.
 
-### 6.5 10 mm threshold variant (experiment — not production)
+### 6.5 10 mm threshold variant
 
-A second run with `HEAVY_MM = 10.0` was evaluated but **not saved** to production. It has more positive labels (84 heavy days in test vs. 38), which makes PR-AUC CIs narrower and all threshold metrics more reliable. It is not directly comparable to the 15.6 mm model because the target definition differs. Switch only on explicit request.
-
-| Metric | 15.6 mm model (production) | 10.0 mm variant |
-|:--|:--|:--|
-| Test heavy days | 38 | 84 |
-| PR-AUC | 0.1389 (CI: 0.079–0.230) | 0.2943 (CI: 0.205–0.393) |
-| ROC-AUC | 0.8376 | 0.8485 |
-| Heavy-day MAE | 19.325 mm | 13.209 mm |
-| Clim heavy-day MAE | 18.914 mm | 12.624 mm |
+An older experiment with `HEAVY_MM = 10.0` was not saved and was not re-run for the model in section 6.3. Do not quote its PR-AUC next to the current 15.6 mm numbers. The targets are different, and the old run also refit on the test years.
 
 ### 6.6 Known limitations and train/serve mismatch
 
 | Issue | Detail |
 |:--|:--|
 | Source mismatch | Training uses ERA5 archive; live inference uses `api.open-meteo.com/v1/forecast` for recent days |
-| `precipitation_probability_max` | NaN in archive API (filled as 0.0 during training), populated (~25% mean) in live forecast API — the only significant feature mismatch identified by `scripts/check_train_serve_consistency.py` |
+| `precipitation_probability_max` | Not a model feature. It is fetched only so the API can show Open-Meteo's own probability beside the forecast. The old "filled as 0 during training" mismatch does not apply to the shipped 22-feature model. |
 | Heavy-day regression | Regressor under-estimates peak amounts on the heaviest days (heavy-day MAE > climatology) |
 | Spatial resolution | Daily grid totals; localized sub-daily urban cloudbursts are not resolvable |
 | `historical-forecast-api` | Only available from ~2022 onward; using it alone gives worse metrics (less training history) |
 
-> [!WARNING]
-> `precipitation_probability_max` is a known train/serve mismatch. To eliminate it, either remove the feature from `FEATURES` in `train_rainfall_forecaster.py` or accept the 0.0 baseline during training. Do **not** change this silently — it alters the model; get explicit approval first.
+> [!NOTE]
+> `precipitation_probability_max` is not in `FEATURES`. Do not describe it as a train/serve mismatch for this model.
 
 ### 6.7 Commands
 

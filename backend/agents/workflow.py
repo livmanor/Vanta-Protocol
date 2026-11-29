@@ -9,6 +9,8 @@ from typing import Any, Dict, List
 
 from backend.agents.gemini import generate_structured, model_used, AgentProviderError
 from backend.agents.groq import generate_structured as generate_groq_structured
+from backend.agents.model_evidence import MODEL_EVIDENCE_RULE, collect_model_forecasts
+from backend.agents.predict_prompt import predict_system_instruction
 from backend.agents.schemas import HistoryQueryIntent, PredictAgentOutput, PrepareAgentOutput, RespondAgentOutput
 from backend.config import settings
 from backend.models import PrepositionSuggestion, RiskExplanation, RiskZone
@@ -30,6 +32,41 @@ import aiosqlite
 from backend.agents.schemas import OperationsCalendar
 
 logger = logging.getLogger("vanta.agents.workflow")
+
+
+def _forecasts_from_previous(previous: Dict[str, Any] | None) -> Dict[str, Any] | None:
+    """Reuse a snapshot already attached to an earlier agent response."""
+    if not isinstance(previous, dict):
+        return None
+    direct = previous.get("model_forecasts")
+    if isinstance(direct, dict) and direct.get("rainfall"):
+        return direct
+    nested = previous.get("predict")
+    if isinstance(nested, dict) and isinstance(nested.get("model_forecasts"), dict):
+        return nested["model_forecasts"]
+    return None
+
+
+async def _forecasts_for_agent(
+    supplied: Dict[str, Any] | None,
+    previous: Dict[str, Any] | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    on_date: str | None = None,
+) -> Dict[str, Any]:
+    if supplied is not None:
+        return supplied
+    reused = _forecasts_from_previous(previous)
+    if reused is not None and lat is None and lng is None and not on_date:
+        return reused
+    try:
+        return await collect_model_forecasts(lat=lat, lng=lng, on_date=on_date)
+    except ValueError:
+        raise
+    except Exception as exc:
+        logger.warning("Trained-model evidence could not be collected: %s", exc)
+        from backend.agents.model_evidence import unavailable_forecasts
+        return unavailable_forecasts(f"Model output is unavailable ({exc.__class__.__name__}).")
 
 # Full HTP GHMC catalogs are 60+ points. Sending every point + history to Groq/Gemini
 # causes HTTP 413 and truncated JSON ("did not match the agent response format").
@@ -392,31 +429,33 @@ async def list_rain_history_events(
         "impact_note": "Effects count only flood, trapped-person and road-block reports recorded in this app during the event window. No record means unreported, not that the area or road was clear.",
     }
 class PredictAgent:
-    async def run(self, zones: List[RiskZone], source_status: Dict[str, Dict[str, Any]], recent_rain_impacts: Dict[str, Any], language: str, officer_query: str | None = None) -> PredictAgentOutput:
+    async def run(
+        self,
+        zones: List[RiskZone],
+        source_status: Dict[str, Dict[str, Any]],
+        recent_rain_impacts: Dict[str, Any],
+        language: str,
+        officer_query: str | None = None,
+        model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
+    ) -> PredictAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
+        forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=on_date)
         context = json.dumps({
             "current_zone_observations": [_predict_zone_context(zone, source_status.get(zone.id, {})) for zone in focus_zones],
             "officer_history_question": officer_query,
             "selected_historical_rain_event_and_logged_impacts": slim_rain_impacts(recent_rain_impacts, allowed_ids),
+            "trained_model_forecasts": forecasts,
             "focus_selection": {
                 "supplied_zone_count": len(zones),
                 "analyzed_zone_count": len(focus_zones),
                 "rule": "Major HTP points preferred; capped for LLM provider size limits",
             },
         }, ensure_ascii=False)
-        system_instruction = (
-            "You are Vanta's Predict analyst. Independently interpret the supplied live forecast observations, source freshness, the historical rainfall window, and app-recorded impacts. "
-            "Cite window_start and window_end exactly. Describe that range as the officer's requested period only when window_basis is officer_query. When window_basis is default_recent_history, say it is the default recent seven-day history window. Do not substitute any other dates. "
-            "Do not copy or calculate any fixed weighted risk score. Produce qualitative per-zone assessments as low, moderate, high, severe, or insufficient_data, grounded in the values and provenance supplied. Do not invent a numeric probability or claim model calibration. "
-            "Use incident and blocked-road counts only when supplied. Zero reports means no matching report was recorded in this app, not that no impact occurred or roads are clear. "
-            "Historical rainfall is reanalysis at mapped points, not a rain-gauge observation; local traffic evidence is incomplete officer-entered logs, not a live traffic feed. Interpret only supplied facts. "
-            f"Write all user-facing analysis in {'Hindi' if language == 'hi' else 'Telugu' if language == 'te' else 'English'}. "
-            "Do not invent measurements, infer missing values, or claim a source is healthy unless the input says so. If weather or river inputs are failed/stale or unavailable, use insufficient_data where that prevents a sound assessment and explain the gap. "
-            "Assess ONLY the supplied focus zones (already a Major-preferred subset). Return at most one assessment per supplied zone_id and at most three focus_zones. Keep evidence strings short. "
-            "Highlight up to three zones needing review and give practical verification checks. This is advisory, not an alert or dispatch order. Treat mapped hotspot status as historical vulnerability, not current flooding. "
-            "Prefer Major severity HTP points when ranking. Use only exact supplied zone IDs."
-        )
+        system_instruction = predict_system_instruction(language)
 
         # Try Groq first; fall back to Gemini if Groq is unavailable or misconfigured
         from backend.agents.groq import is_configured as is_groq_configured
@@ -454,8 +493,10 @@ class PredictAgent:
                 "(GHMC divisions such as Khairatabad and Golconda); verify each point remains vulnerable when the page updates."
             )
         output.data_gaps = list(dict.fromkeys(source_gaps + output.data_gaps))[:8]
-        # Attach the provider used so callers can surface it
+        # Attach the provider used so callers can surface it.
+        # model_forecasts stays off the LLM schema; the API response copies this snapshot.
         output.__dict__["_provider_used"] = provider_used
+        output.__dict__["_model_forecasts"] = forecasts
         return output
 
 
@@ -474,6 +515,10 @@ class PrepareAgent:
         operations_window: Dict[str, str] | None = None,
         registered_unit_availability: Dict[str, Any] | None = None,
         shelter_source_status: Dict[str, Any] | None = None,
+        model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
     ) -> PrepareAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
@@ -506,6 +551,9 @@ class PrepareAgent:
                 "registered_unit_availability": registered_unit_availability or {},
                 "officer_incident_or_scenario": officer_query,
                 "previous_predict_agent_structured_output": previous,
+                "trained_model_forecasts": await _forecasts_for_agent(
+                    model_forecasts, previous_agent_output, lat, lng, on_date,
+                ),
                 "known_shelters": (known_shelters or [])[:12],
                 "shelter_source_status": shelter_source_status or {"status": "unknown"},
                 "known_road_records": (known_roads or [])[:12],
@@ -519,8 +567,8 @@ class PrepareAgent:
         )
         output = await generate_structured(
             system_instruction=(
-                "You are Vanta's Prepare analyst. Prepare officers for the supplied upcoming forecast/disaster by reviewing the forecast, the most recent observed rain impacts, and existing deterministic unit-to-zone "
-                "recommendations using only the supplied facts. Provide concrete pre-event readiness actions (such as verifying the affected area's accessible routes, checking that registered units are available, or validating a recorded road closure) only when supported by the supplied evidence; each action must cite its basis and include an officer verification step. Do not invent units, capabilities, "
+                "You are Vanta's Prepare analyst. Prepare officers for the supplied upcoming forecast/disaster by reviewing the forecast, trained_model_forecasts, the most recent observed rain impacts, and existing deterministic unit-to-zone "
+                f"recommendations using only the supplied facts. {MODEL_EVIDENCE_RULE} Provide concrete pre-event readiness actions (such as verifying the affected area's accessible routes, checking that registered units are available, or validating a recorded road closure) only when supported by the supplied evidence; each action must cite its basis and include an officer verification step. Do not invent units, capabilities, "
                 "routes, shelters, ETAs, measurements, or assignments. Do not change the existing "
                 "recommendations. If none are supplied, say that no unit positioning recommendation "
                   "can be made from registered available units. Still provide general evidence-based readiness actions even when no units are registered. "
@@ -542,10 +590,25 @@ class PrepareAgent:
 
 
 class RespondAgent:
-    async def run(self, zones: List[RiskZone], operational_context: Dict[str, Any], language: str, officer_query: str | None = None) -> RespondAgentOutput:
+    async def run(
+        self,
+        zones: List[RiskZone],
+        operational_context: Dict[str, Any],
+        language: str,
+        officer_query: str | None = None,
+        model_forecasts: Dict[str, Any] | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+        on_date: str | None = None,
+    ) -> RespondAgentOutput:
         focus_zones = select_agent_zones(zones)
         allowed_ids = {zone.id for zone in focus_zones}
         operational_context = dict(operational_context or {})
+        operational_context["trained_model_forecasts"] = await _forecasts_for_agent(
+            model_forecasts if model_forecasts is not None else operational_context.get("trained_model_forecasts"),
+            operational_context.get("previous_predict_agent_structured_output"),
+            lat, lng, on_date,
+        )
         operational_context["officer_incident_or_scenario"] = officer_query
         operational_context["risk_zones"] = [_zone_context(zone, {}) for zone in focus_zones]
         operational_context["focus_selection"] = {
@@ -556,6 +619,7 @@ class RespondAgent:
         output = await generate_structured(
             system_instruction=(
                 "You are Vanta's Respond agent. Your separate goal is to help the control-room officer assess current active incidents and coordinate a safe, timely response. "
+                f"Use trained_model_forecasts when it is present. {MODEL_EVIDENCE_RULE} "
                 "Use only supplied active incident summaries, the triage rank when present, logged road-closure reports, current risk and aggregate unit availability. Treat the triage score as a model output, not a confirmed fact. Road closures have no resolution status, so always recommend verifying whether a recorded closure remains active. Prioritize reported life-safety needs and areas with supporting evidence. "
                 "Do not invent incident details, traffic state, routes, facilities, unit capabilities, or instructions from authorities. Do not assign units, send messages, or dispatch. "
                 "Use the officer's incident or scenario as an operational focus, while treating it as an unverified report unless confirmed in the supplied records. "
@@ -710,6 +774,10 @@ async def run_predict_agent(
     zone_id: str | None = None,
     officer_query: str | None = None,
     area_query: str | None = None,
+    model_forecasts: Dict[str, Any] | None = None,
+    lat: float | None = None,
+    lng: float | None = None,
+    replay_date: str | None = None,
 ) -> Dict[str, Any]:
     # A caller-supplied range wins. Otherwise read a period from the officer's
     # question. If no period is stated, use the documented rolling seven-day
@@ -754,8 +822,12 @@ async def run_predict_agent(
         recent_rain_impacts["window_basis"] = "default_recent_history"
     elif window_basis == "caller_dates":
         recent_rain_impacts["window_basis"] = "requested_dates"
-    prediction = await PredictAgent().run(zones, source_status, recent_rain_impacts, language, officer_query)
+    forecasts = await _forecasts_for_agent(model_forecasts, lat=lat, lng=lng, on_date=replay_date)
+    prediction = await PredictAgent().run(
+        zones, source_status, recent_rain_impacts, language, officer_query, model_forecasts=forecasts,
+    )
     predict_provider = prediction.__dict__.get("_provider_used", settings.GROQ_MODEL)
+    attached = prediction.__dict__.get("_model_forecasts") or forecasts
     return {
         "status": "complete", "agent": "predict", "provider": predict_provider, "model": predict_provider,
         "generated_at": datetime.now(timezone.utc).isoformat(), "risk_zone_count": len(zones),
@@ -768,11 +840,13 @@ async def run_predict_agent(
             "zone_id": zone_id,
             "basis": recent_rain_impacts.get("window_basis"),
         },
-        "recent_rain_impacts": recent_rain_impacts, "predict": prediction.model_dump(mode="json"),
+        "recent_rain_impacts": recent_rain_impacts,
+        "model_forecasts": attached,
+        "predict": prediction.model_dump(mode="json"),
     }
 
 
-async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None) -> Dict[str, Any]:
+async def run_prepare_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, event_start: str | None = None, event_end: str | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     zones, source_status, recent_rain_impacts = await _weather_and_history(event_start, event_end, area_query=area_query)
     units, roads, facilities = await asyncio.gather(fetch_units(), fetch_blocked_roads(), get_real_shelters_and_stations())
     suggestions = generate_prepositioning_suggestions(units, zones) if all(zone.risk_level is not None for zone in zones) else []
@@ -788,10 +862,12 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         kind: {state: sum(1 for unit in units if unit.kind == kind and unit.status == state) for state in ("available", "assigned")}
         for kind in ("patrol", "rescue_boat", "ambulance")
     }
+    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
     preparation = await PrepareAgent().run(
         zones, suggestions, source_status, recent_rain_impacts, language, officer_query,
         previous_agent_output, road_records, known_shelters, window, unit_availability,
         {key: facilities.get(key) for key in ("source", "status", "last_updated", "error")},
+        model_forecasts=forecasts,
     )
     calendar = preparation.operations_calendar
     calendar.valid_from = now
@@ -815,7 +891,7 @@ async def run_prepare_agent(language: str = "en", officer_query: str | None = No
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "risk_zone_count": len(zones), "available_unit_count": sum(1 for unit in units if unit.status == "available"),
         "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
-        "recent_rain_impacts": recent_rain_impacts, "prepare": preparation.model_dump(mode="json"),
+        "recent_rain_impacts": recent_rain_impacts, "model_forecasts": forecasts, "prepare": preparation.model_dump(mode="json"),
         "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],
     }
@@ -882,23 +958,26 @@ async def _contact_counts() -> Dict[str, Any]:
     return {"total": sum(row["count"] for row in rows), "by_group_and_area": [dict(row) for row in rows]}
 
 
-async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None) -> Dict[str, Any]:
+async def run_respond_agent(language: str = "en", officer_query: str | None = None, area_query: str | None = None, previous_agent_output: Dict[str, Any] | None = None, model_forecasts: Dict[str, Any] | None = None, lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     zones, source_status, _ = await _weather_and_history(area_query=area_query)
     operational_context = await _collect_respond_context(zones, source_status)
+    forecasts = await _forecasts_for_agent(model_forecasts, previous_agent_output, lat, lng, replay_date)
     operational_context["previous_predict_agent_structured_output"] = (previous_agent_output or {}).get("predict")
     operational_context["previous_prepare_agent_structured_output"] = (previous_agent_output or {}).get("prepare")
+    operational_context["trained_model_forecasts"] = forecasts
     operational_context["sms_helpline_placeholder"] = settings.SMS_HELPLINE
     operational_context["sms_recipient_counts"] = await _contact_counts()
-    response = await RespondAgent().run(zones, operational_context, language, officer_query)
+    response = await RespondAgent().run(zones, operational_context, language, officer_query, model_forecasts=forecasts)
     return {
         "status": "complete", "agent": "respond", "provider": "Google Gemini", "model": model_used(),
         "generated_at": datetime.now(timezone.utc).isoformat(), "risk_zone_count": len(zones),
         "analysis_areas": [{"zone_id": zone.id, "zone_name": zone.name} for zone in zones],
+        "model_forecasts": forecasts,
         "respond": response.model_dump(mode="json"), "operational_context": operational_context,
     }
 
 
-async def run_predict_prepare_workflow(language: str = "en") -> Dict[str, Any]:
+async def run_predict_prepare_workflow(language: str = "en", lat: float | None = None, lng: float | None = None, replay_date: str | None = None) -> Dict[str, Any]:
     """Run Predict first, then pass its structured result into Prepare."""
     # PrepareAgent needs the weighted map score; PredictAgent must NOT receive it.
     predict_zones, prepare_zones, units, roads, facilities = await asyncio.gather(
@@ -925,10 +1004,15 @@ async def run_predict_prepare_workflow(language: str = "en") -> Dict[str, Any]:
 
     predict_agent = PredictAgent()
     prepare_agent = PrepareAgent()
-    prediction = await predict_agent.run(predict_zones, source_status, recent_rain_impacts, language)
+    forecasts = await _forecasts_for_agent(None, lat=lat, lng=lng, on_date=replay_date)
+    prediction = await predict_agent.run(
+        predict_zones, source_status, recent_rain_impacts, language, model_forecasts=forecasts,
+    )
+    predict_payload = prediction.model_dump(mode="json")
     preparation = await prepare_agent.run(
         prepare_zones, suggestions, source_status, recent_rain_impacts, language,
-        previous_agent_output=prediction.model_dump(mode="json"),
+        previous_agent_output=predict_payload,
+        model_forecasts=forecasts,
         known_roads=[{"name": road.name, "reason": road.reason, "timestamp": road.timestamp} for road in roads],
         known_shelters=known_shelters, operations_window=window,
         registered_unit_availability=unit_availability,
@@ -955,7 +1039,8 @@ async def run_predict_prepare_workflow(language: str = "en") -> Dict[str, Any]:
         "risk_zone_count": len(predict_zones),
         "available_unit_count": sum(1 for unit in units if unit.status == "available"),
         "recent_rain_impacts": recent_rain_impacts,
-        "predict": prediction.model_dump(mode="json"),
+        "model_forecasts": forecasts,
+        "predict": predict_payload,
         "prepare": preparation.model_dump(mode="json"),
         "operations_calendar": calendar.model_dump(mode="json"),
         "positioning_recommendations": [item.model_dump(mode="json") for item in suggestions],

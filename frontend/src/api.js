@@ -214,6 +214,9 @@ export async function runAllAgents({
   if (inputs.area_query) params.set('area_query', inputs.area_query);
   if (inputs.event_start) params.set('event_start', inputs.event_start);
   if (inputs.event_end) params.set('event_end', inputs.event_end);
+  if (inputs.lat != null) params.set('lat', String(inputs.lat));
+  if (inputs.lng != null) params.set('lng', String(inputs.lng));
+  if (inputs.replay_date) params.set('replay_date', inputs.replay_date);
 
   const headers = {};
   const token = getStoredToken();
@@ -275,6 +278,9 @@ export async function runAllAgents({
         area_query: inputs.area_query || null,
         event_start: inputs.event_start || null,
         event_end: inputs.event_end || null,
+        lat: inputs.lat ?? null,
+        lng: inputs.lng ?? null,
+        replay_date: inputs.replay_date || null,
       }),
     });
     const payload = await res.json().catch(() => ({}));
@@ -288,6 +294,61 @@ export async function runAllAgents({
     return payload;
   }
   return { predict: null, prepare: null, respond: null, errors: {} };
+}
+
+function agentErrorDetail(payload, status) {
+  const detail = payload?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const text = detail.map((item) => item?.msg || item?.message || '').filter(Boolean).join(' ');
+    if (text) return text;
+  }
+  return `HTTP ${status}: Predict chat failed`;
+}
+
+export async function startPredictConversation(language = 'en') {
+  const res = await apiFetch('/agents/predict/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ language }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(agentErrorDetail(payload, res.status));
+  return payload;
+}
+
+export async function fetchPredictConversation(conversationId) {
+  const res = await apiFetch(`/agents/predict/conversations/${encodeURIComponent(conversationId)}`);
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(agentErrorDetail(payload, res.status));
+    error.status = res.status;
+    throw error;
+  }
+  return payload;
+}
+
+export async function sendPredictChat({
+  message,
+  conversationId = null,
+  language = 'en',
+  confirmGroqProcessing = false,
+} = {}) {
+  const res = await apiFetch('/agents/predict/chat', {
+    method: 'POST',
+    body: JSON.stringify({
+      message,
+      conversation_id: conversationId || null,
+      language,
+      confirm_groq_processing: Boolean(confirmGroqProcessing),
+    }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(agentErrorDetail(payload, res.status));
+    error.status = res.status;
+    throw error;
+  }
+  return payload;
 }
 
 export async function fetchUnits() {

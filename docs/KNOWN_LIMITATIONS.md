@@ -47,3 +47,13 @@ The following hazard modules are implemented as interface specifications only, w
 | **`tsunami`** | Missing deep-ocean DART tsunameter real-time telemetry and coastal bathymetric run-up inundation modeling (inland Greater Hyderabad has 0 direct ocean tsunami hazard). |
 | **`lightning`** | Missing ground-based lightning detection network (LDN/LINET time-of-arrival VHF/VLF sensor array) and total lightning pulse telemetry. |
 | **`volcano`** | Missing volcanic ash dispersion modeling and seismic tremor array (no active or Holocene volcanoes exist in Telangana or the Deccan Volcanic Province). |
+
+---
+
+## 7. Predict chat is advisory memory, not an operations channel
+
+- Turns are stored in the local SQLite file for the signed-in officer. They are not a shared incident log.
+- Each Groq call includes the live Predict snapshot and a capped slice of earlier turns (8 turns, about 6,000 characters). Older text can remain stored and still be omitted from the model call.
+- The reply does not run Prepare or Respond and does not write incidents, units, SMS, or the operations calendar.
+- A missing `GROQ_API_KEY`, a refused consent checkbox, or a failed feed stays an error or an unavailable card. The chat does not substitute a number.
+- When authentication is turned off for local development, every unsigned request shares the `local-dev` officer id. Turn auth on to keep threads separated.

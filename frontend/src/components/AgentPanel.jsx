@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Check, CloudRain, Compass, RefreshCw, ShieldCheck, Siren, Sparkles, Send, X } from 'lucide-react';
 import { useLanguage } from '../i18n.jsx';
 import OperationsCalendar from './OperationsCalendar';
+import PredictChat from './PredictChat';
 import RespondSmsPanel from './RespondSmsPanel';
 
 const agents = {
@@ -9,7 +10,7 @@ const agents = {
     icon: CloudRain,
     title: ['Predict', 'मौसम अनुमान', 'వాతావరణ అంచనా'],
     goal: ['Compare live forecasts with historical rainfall and recorded area impacts.', 'लाइव पूर्वानुमान की तुलना हाल की बारिश और दर्ज क्षेत्रीय प्रभावों से करें।', 'ప్రత్యక్ష అంచనాలను ఇటీవలి వర్షపాతం, నమోదైన ప్రాంతీయ ప్రభావాలతో పోల్చండి.'],
-    data: ['Live weather and flood risk, recent rainfall history, logged flood and road-block counts.', 'लाइव मौसम व बाढ़ जोखिम, हाल की वर्षा, दर्ज बाढ़ और सड़क अवरोधों की संख्या।', 'ప్రత్యక్ష వాతావరణం, వరద ప్రమాదం, ఇటీవలి వర్షపాతం, నమోదైన వరద/రోడ్డు మూసివేతల సంఖ్య.'],
+    data: ['Live weather, recent rainfall, logged impacts, and the trained rainfall, heavy-rain, heat-stress, and cyclone model outputs.', 'लाइव मौसम, हाल की वर्षा, दर्ज प्रभाव, और प्रशिक्षित वर्षा, भारी वर्षा, ताप-तनाव व चक्रवात मॉडल के परिणाम।', 'ప్రత్యక్ష వాతావరణం, ఇటీవలి వర్షపాతం, నమోదైన ప్రభావాలు, మరియు శిక్షణ పొందిన వర్షం, భారీ వర్షం, వేడి ఒత్తిడి, తుఫాను నమూనా ఫలితాలు.'],
     output: ['Rain-event comparison, focus areas, data gaps and officer verification checks.', 'बारिश की तुलना, ध्यान देने योग्य क्षेत्र, डेटा की कमी और अधिकारी जाँच।', 'వర్షపాతం పోలిక, దృష్టి ప్రాంతాలు, డేటా లోపాలు, అధికారి తనిఖీలు.'],
     placeholder: 'e.g. Last year flood in Hyderabad or Musi river overflow...'
   },
@@ -54,6 +55,95 @@ const GATE_COPY = {
     action: 'Approve Respond → end sequence',
   },
 };
+const MODEL_FORECAST_ORDER = ['rainfall', 'heavy_rain', 'heatwave', 'cyclone'];
+
+function istDateString(offsetDays = 0) {
+  const shifted = new Date(Date.now() + 5.5 * 3600000 + offsetDays * 86400000);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function zoneLatLng(zone) {
+  const polygon = zone?.polygon;
+  if (polygon?.type === 'Point' && Array.isArray(polygon.coordinates) && polygon.coordinates.length >= 2) {
+    const lng = Number(polygon.coordinates[0]);
+    const lat = Number(polygon.coordinates[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  if (zone?.lat != null && zone?.lng != null) {
+    const lat = Number(zone.lat);
+    const lng = Number(zone.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  }
+  return null;
+}
+
+function ModelForecastPanel({ forecasts }) {
+  if (!forecasts) return null;
+  const cards = MODEL_FORECAST_ORDER.map((id) => forecasts[id]).filter(Boolean);
+  if (!cards.length) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+        Model forecast
+      </div>
+      <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
+        {cards.map((card) => {
+          const metrics = card.test_metrics && typeof card.test_metrics === 'object'
+            ? Object.entries(card.test_metrics).filter(([, value]) => value !== null && value !== undefined)
+            : [];
+          return (
+            <div key={card.id} className="py-2.5 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-medium text-[#0F172A] text-[14px]">{card.name}</span>
+                <span className="text-[12px] uppercase text-[#64748B]">
+                  {card.available ? (card.confidence || card.method || 'reported') : 'unavailable'}
+                </span>
+              </div>
+              <p className="text-[14px] text-[#475569]">
+                {card.available ? card.headline : `Unavailable. ${card.unavailable_reason || 'Model output is unavailable.'}`}
+              </p>
+              {card.mode === 'replay' && (
+                <div className="text-[12px] text-[#09090B]">Historical replay · read-only</div>
+              )}
+              {card.location_scope && (
+                <div className="text-[12px] text-[#64748B]">Location: {card.location_scope}{card.location?.distance_km != null ? ` · ${card.location.distance_km} km from the training cell` : ''}</div>
+              )}
+              {card.feature_through && (
+                <div className="text-[12px] text-[#64748B]">Features through {card.feature_through}</div>
+              )}
+              {card.values?.actual_rain_mm != null && (
+                <div className="text-[12px] text-[#09090B]">Archive actual: {card.values.actual_rain_mm} mm{card.values.actual_heavy == null ? '' : card.values.actual_heavy ? ' · heavy day' : ' · below 15.6 mm'}</div>
+              )}
+              {card.values?.actual_tmax_c != null && (
+                <div className="text-[12px] text-[#09090B]">Archive actual max: {card.values.actual_tmax_c} °C</div>
+              )}
+              {card.for_date && (
+                <div className="text-[12px] text-[#64748B]">Target: {card.for_date}</div>
+              )}
+              {card.available && card.alert !== null && card.alert !== undefined && (
+                <div className="text-[12px] text-[#09090B]">
+                  Alert {card.alert ? 'crossed' : 'not crossed'}
+                  {card.threshold !== null && card.threshold !== undefined ? ` · threshold ${card.threshold}` : ''}
+                </div>
+              )}
+              {metrics.length > 0 && (
+                <div className="text-[12px] text-[#64748B]">
+                  {metrics.map(([key, value]) => `${key} ${value}`).join(' · ')}
+                </div>
+              )}
+              {card.limitation && (
+                <p className="text-[12px] text-[#64748B]">{card.limitation}</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function agentCardStatus(id, loadingAgents, results, errors, sequenceGate) {
   if (loadingAgents?.[id]) return 'running';
@@ -86,6 +176,8 @@ export default function AgentPanel({
   const [sequenceBusy, setSequenceBusy] = useState(false);
   const [predictSnapshot, setPredictSnapshot] = useState(null);
   const [prepareSnapshot, setPrepareSnapshot] = useState(null);
+  const [replayDate, setReplayDate] = useState('');
+  const [locationChoice, setLocationChoice] = useState('training-cell');
 
   const selectedResult = results[selected];
   const current = agents[selected];
@@ -96,10 +188,23 @@ export default function AgentPanel({
     setHistoryQuery(chipText);
   };
 
+  const locationOptions = [{ id: 'training-cell', label: 'Training cell (17.385°N, 78.487°E)' }];
+  (riskZones || []).forEach((zone) => {
+    const point = zoneLatLng(zone);
+    if (!point) return;
+    locationOptions.push({ id: zone.id, label: zone.name || zone.id, ...point });
+  });
+
   const buildInputs = () => {
     const inputs = {};
     if (historyQuery.trim()) inputs.officer_query = historyQuery.trim();
     if (areaQuery.trim()) inputs.area_query = areaQuery.trim();
+    if (replayDate) inputs.replay_date = replayDate;
+    const chosen = locationOptions.find((item) => item.id === locationChoice);
+    if (chosen?.lat != null && chosen?.lng != null) {
+      inputs.lat = chosen.lat;
+      inputs.lng = chosen.lng;
+    }
     return inputs;
   };
 
@@ -248,6 +353,36 @@ export default function AgentPanel({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
+            Model location
+            <select
+              value={locationChoice}
+              onChange={(event) => setLocationChoice(event.target.value)}
+              className="vp-input"
+              disabled={sequenceActive}
+            >
+              {locationOptions.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1.5 text-[12px] font-medium text-[#475569]">
+            Replay date
+            <input
+              type="date"
+              value={replayDate}
+              max={istDateString(-1)}
+              onChange={(event) => setReplayDate(event.target.value)}
+              className="vp-input"
+              disabled={sequenceActive}
+            />
+          </label>
+        </div>
+        <p className="text-[12px] text-[#64748B]">
+          Leave the date empty for the live forecast. A date replays that past day from the Open-Meteo archive, using only earlier days as features, and does not write to live operations. Points more than 40 km from the training cell are not scored.
+        </p>
+
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
           <div className="text-[12px] text-[#64748B]">
             {!canStartSequence && getStartDisabledReason()}
@@ -381,6 +516,14 @@ export default function AgentPanel({
         })}
       </section>
 
+      <div className={selected === 'predict' ? 'contents' : 'hidden'} aria-hidden={selected !== 'predict'}>
+        <PredictChat
+          groqConfigured={Boolean(status?.groq_configured)}
+          groqConsent={true}
+          onUseForRunAll={(text) => setHistoryQuery(text)}
+        />
+      </div>
+
       {/* ── SELECTED AGENT DETAIL ── */}
       <section className="flex flex-col gap-6">
         <div className="flex flex-col gap-6">
@@ -436,6 +579,7 @@ export default function AgentPanel({
                     {selectedResult.predict?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col gap-2">
                   <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
@@ -496,6 +640,7 @@ export default function AgentPanel({
                     {selectedResult.prepare?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.prepare?.readiness_actions || []).map((item, idx) => (
@@ -531,6 +676,7 @@ export default function AgentPanel({
                     {selectedResult.respond?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.respond?.priorities || []).map((item, idx) => (

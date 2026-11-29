@@ -13,6 +13,11 @@ import httpx
 import numpy as np
 import pandas as pd
 
+# Grid cell used to train the heavy-rain and heat models. Live scoring must use this
+# cell, not settings.DEFAULT_LAT (a different Open-Meteo point).
+HYDERABAD_LAT = 17.385
+HYDERABAD_LON = 78.4867
+
 OM_ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 IBTRACS_NI_URL = ("https://www.ncei.noaa.gov/data/international-best-track-archive-for-climate-stewardship-ibtracs/"
                   "v04r01/access/csv/ibtracs.NI.list.v04r01.csv")
@@ -117,7 +122,7 @@ def fetch_ibtracs_ni(cache_dir: Path, refresh: bool = False) -> pd.DataFrame:
 # ----------------------------------------------------------------------------- SYNTHETIC (smoke tests only)
 def synthetic_weather(start="2000-01-01", end="2023-12-31", seed=0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    idx = pd.date_range(start, end, freq="D"); n = len(idx); doy = idx.dayofyear.values
+    idx = pd.date_range(start, end, freq="D"); n = len(idx); doy = idx.day_of_year.values
     monsoon = np.exp(-((doy - 215) / 45.0) ** 2)
     z = np.zeros(n)
     for i in range(1, n):

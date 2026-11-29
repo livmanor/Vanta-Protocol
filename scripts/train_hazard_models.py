@@ -2,7 +2,8 @@
 
     python scripts/train_hazard_models.py --hazard all
     python scripts/train_hazard_models.py --hazard rain --heavy-mm 64.5 --lead 1
-    python scripts/train_hazard_models.py --hazard heat --heat-tmax 38 --heat-departure 3
+    python scripts/train_hazard_models.py --hazard heat                 # ERA5 heat-stress, not an IMD declaration
+    python scripts/train_hazard_models.py --hazard heat --heat-definition imd
     python scripts/train_hazard_models.py --hazard all --synthetic      # offline pipeline smoke test ONLY
 
 Outputs per hazard in models/<heavy_rain|heatwave|cyclone>/ :
@@ -32,11 +33,14 @@ NAMES = {"rain": ("heavy_rain", "Heavy-rain (next-day)"), "heat": ("heatwave", "
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hazard", choices=["rain", "heat", "cyclone", "all"], default="all")
-    ap.add_argument("--lat", type=float, default=17.385); ap.add_argument("--lon", type=float, default=78.4867)
+    ap.add_argument("--lat", type=float, default=D.HYDERABAD_LAT); ap.add_argument("--lon", type=float, default=D.HYDERABAD_LON)
     ap.add_argument("--start", default="1995-01-01"); ap.add_argument("--end", default=None, help="default: today-7d")
     ap.add_argument("--lead", type=int, default=1, help="forecast lead in days (rain/heat)")
     ap.add_argument("--heavy-mm", type=float, default=H.RAIN_MM_DEFAULT)
-    ap.add_argument("--heat-tmax", type=float, default=H.HEAT_TMAX); ap.add_argument("--heat-departure", type=float, default=H.HEAT_DEPART)
+    ap.add_argument("--heat-definition", choices=["imd", "era5-stress"], default="era5-stress",
+                    help="imd = station plains rule (usually too rare on ERA5). era5-stress = Tmax>=35C and >=3C above the training normal.")
+    ap.add_argument("--heat-tmax", type=float, default=None)
+    ap.add_argument("--heat-departure", type=float, default=None)
     ap.add_argument("--cyclone-min-season", type=int, default=1990)
     ap.add_argument("--val-years", type=int, default=3); ap.add_argument("--test-years", type=int, default=3)
     ap.add_argument("--cyclone-val-seasons", type=int, default=5); ap.add_argument("--cyclone-test-seasons", type=int, default=5)
@@ -71,7 +75,17 @@ def main(argv=None) -> int:
                     tr_y, _, _ = split_year_sets(daily.index.year, a.val_years, a.test_years)
                     normals = H.doy_normals(daily["tmax"], tr_y)
                     print("   heat event-days under alternative definitions (whole history):\n" + H.heat_label_prevalence(daily, normals).to_string(index=False))
-                    ds = H.build_heat_dataset(daily, normals, a.lead, a.heat_tmax, a.heat_departure, source=src, synthetic=a.synthetic)
+                    if a.heat_definition == "imd":
+                        tmax_thr = H.HEAT_TMAX if a.heat_tmax is None else a.heat_tmax
+                        depart = H.HEAT_DEPART if a.heat_departure is None else a.heat_departure
+                        print("   definition: IMD plains (Tmax>=40C and departure>=4.5C, or Tmax>=45C). Often too rare on this ERA5 cell to evaluate.")
+                    else:
+                        tmax_thr = 35.0 if a.heat_tmax is None else a.heat_tmax
+                        depart = 3.0 if a.heat_departure is None else a.heat_departure
+                        print("   definition: ERA5 heat-stress (NOT an IMD declaration).")
+                        print(f"   label: grid Tmax>={tmax_thr:g}C and >={depart:g}C above the training-year day-of-year normal.")
+                        print("   Why: IMD 40C/4.5C has 18 days in 1995-2020 and 0 in 2021-2026 on this cell, so it cannot be tested.")
+                    ds = H.build_heat_dataset(daily, normals, a.lead, tmax_thr, depart, source=src, synthetic=a.synthetic)
                 vy, ty = a.val_years, a.test_years
             else:
                 ib = D.synthetic_ibtracs() if a.synthetic else D.fetch_ibtracs_ni(Path(a.cache), a.refresh)

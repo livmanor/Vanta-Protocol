@@ -98,14 +98,36 @@ async def test_earthquake_module_monitoring_only_no_prediction():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_cyclone_module_track_monitoring_and_exposure():
-    """Cyclone module must return track geometries and exposure without mixing flood scores."""
+async def test_cyclone_module_track_monitoring_and_exposure(monkeypatch):
+    """Cyclone module draws only systems from the live ACTIVE snapshot."""
+    async def snapshot():
+        return {
+            "status": "live",
+            "fetched_at": "2026-11-29T00:00:00+00:00",
+            "error": None,
+            "systems": [{
+                "sid": "TEST1",
+                "name": "TEST",
+                "time": "2026-11-28T18:00:00+00:00",
+                "lat": 14.2,
+                "lon": 84.5,
+                "wind_kt": 30.0,
+                "wind_source": "WMO_WIND",
+                "pres_hpa": 998.0,
+                "track": [
+                    {"time": "2026-11-28T06:00:00+00:00", "lat": 13.5, "lon": 85.2, "wind_kt": 25.0, "pres_hpa": 1000.0},
+                    {"time": "2026-11-28T18:00:00+00:00", "lat": 14.2, "lon": 84.5, "wind_kt": 30.0, "pres_hpa": 998.0},
+                ],
+            }],
+        }
+
+    monkeypatch.setattr("backend.services.hazards.tier_a.cyclone.load_active_snapshot", snapshot)
     cyc_mod = CycloneHazardModule()
     status = await cyc_mod.get_status()
     assert status.status == "implemented"
 
     items = await cyc_mod.assess()
-    assert len(items) > 0, "Expected cyclone items from active/historical tracks"
+    assert len(items) > 0, "Expected cyclone items from the ACTIVE snapshot"
 
     for item in items:
         assert item.hazard_id == "cyclone"
