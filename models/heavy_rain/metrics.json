@@ -1,0 +1,566 @@
+{
+  "hazard": "heavy_rain",
+  "title": "Heavy-rain (next-day)",
+  "label_definition": "Event = rainfall on day t+1 >= 15.6 mm (24h, IST day). Forecast issued at end of day t using data up to t only. IMD moderate-or-heavier threshold. Does NOT predict flooding.",
+  "data_source": "Open-Meteo ERA5 archive",
+  "synthetic": false,
+  "trained_at": "2026-11-28T19:51:25+00:00",
+  "splits": {
+    "train": {
+      "years": [
+        1995,
+        2020
+      ],
+      "rows": 9412,
+      "positives": 295
+    },
+    "val": {
+      "years": [
+        2021,
+        2023
+      ],
+      "rows": 1092,
+      "positives": 48
+    },
+    "test": {
+      "years": [
+        2024,
+        2026
+      ],
+      "rows": 1056,
+      "positives": 38
+    }
+  },
+  "candidates": [
+    {
+      "name": "logreg_C0.1",
+      "val_roc_auc": 0.8903,
+      "val_pr_auc": 0.3213
+    },
+    {
+      "name": "logreg_C1",
+      "val_roc_auc": 0.8876,
+      "val_pr_auc": 0.3087
+    },
+    {
+      "name": "hgb_depth3",
+      "val_roc_auc": 0.9068,
+      "val_pr_auc": 0.3831
+    },
+    {
+      "name": "hgb_depth5",
+      "val_roc_auc": 0.9124,
+      "val_pr_auc": 0.4099
+    },
+    {
+      "name": "rf_leaf5",
+      "val_roc_auc": 0.9093,
+      "val_pr_auc": 0.4151
+    },
+    {
+      "name": "rf_leaf15",
+      "val_roc_auc": 0.9071,
+      "val_pr_auc": 0.4069
+    }
+  ],
+  "selected_model": "rf_leaf5",
+  "calibration_method": "sigmoid",
+  "threshold": 0.0944,
+  "threshold_beta": 2.0,
+  "test": {
+    "probabilistic": {
+      "n": 1056,
+      "positives": 38,
+      "base_rate": 0.036,
+      "majority_class_accuracy": 0.964,
+      "roc_auc": 0.8768,
+      "pr_auc": 0.2262,
+      "brier": 0.032,
+      "log_loss": 0.1194,
+      "ece": 0.0141,
+      "brier_climatology": 0.0332,
+      "brier_skill_score_vs_climatology": 0.0338
+    },
+    "at_threshold": {
+      "threshold": 0.0944,
+      "tp": 25,
+      "fp": 130,
+      "tn": 888,
+      "fn": 13,
+      "accuracy": 0.8646,
+      "balanced_accuracy": 0.7651,
+      "precision": 0.1613,
+      "recall_POD": 0.6579,
+      "specificity": 0.8723,
+      "f1": 0.2591,
+      "f2": 0.4072,
+      "mcc": 0.279,
+      "false_alarm_ratio_FAR": 0.8387,
+      "csi": 0.1488,
+      "heidke_skill_HSS": 0.2136,
+      "alerts_issued": 155
+    },
+    "ci95": {
+      "n_resamples": 1000,
+      "block_unit": "month",
+      "n_blocks": 35,
+      "roc_auc": [
+        0.8284,
+        0.9271
+      ],
+      "pr_auc": [
+        0.1308,
+        0.3661
+      ],
+      "precision": [
+        0.093,
+        0.2194
+      ],
+      "recall": [
+        0.5385,
+        0.8057
+      ],
+      "f1": [
+        0.16,
+        0.3363
+      ],
+      "accuracy": [
+        0.8065,
+        0.9215
+      ],
+      "brier": [
+        0.015,
+        0.0505
+      ]
+    }
+  },
+  "baselines": {
+    "climatology": {
+      "n": 1056,
+      "positives": 38,
+      "base_rate": 0.036,
+      "majority_class_accuracy": 0.964,
+      "roc_auc": 0.8009,
+      "pr_auc": 0.1025,
+      "brier": 0.0332,
+      "log_loss": 0.1324,
+      "ece": 0.0087,
+      "precision": 0.105,
+      "recall_POD": 0.6053
+    },
+    "persistence": {
+      "n": 1056,
+      "positives": 38,
+      "base_rate": 0.036,
+      "majority_class_accuracy": 0.964,
+      "roc_auc": 0.8632,
+      "pr_auc": 0.2199,
+      "log_loss": 0.1292,
+      "ece": 0.016,
+      "precision": 0.1459,
+      "recall_POD": 0.7105,
+      "brier": null
+    }
+  },
+  "threshold_table": [
+    {
+      "threshold": 0.05,
+      "tp": 31,
+      "fp": 227,
+      "tn": 791,
+      "fn": 7,
+      "accuracy": 0.7784,
+      "balanced_accuracy": 0.7964,
+      "precision": 0.1202,
+      "recall_POD": 0.8158,
+      "specificity": 0.777,
+      "f1": 0.2095,
+      "f2": 0.378,
+      "mcc": 0.257,
+      "false_alarm_ratio_FAR": 0.8798,
+      "csi": 0.117,
+      "heidke_skill_HSS": 0.1565,
+      "alerts_issued": 258
+    },
+    {
+      "threshold": 0.0944,
+      "tp": 25,
+      "fp": 130,
+      "tn": 888,
+      "fn": 13,
+      "accuracy": 0.8646,
+      "balanced_accuracy": 0.7651,
+      "precision": 0.1613,
+      "recall_POD": 0.6579,
+      "specificity": 0.8723,
+      "f1": 0.2591,
+      "f2": 0.4072,
+      "mcc": 0.279,
+      "false_alarm_ratio_FAR": 0.8387,
+      "csi": 0.1488,
+      "heidke_skill_HSS": 0.2136,
+      "alerts_issued": 155
+    },
+    {
+      "threshold": 0.1,
+      "tp": 23,
+      "fp": 125,
+      "tn": 893,
+      "fn": 15,
+      "accuracy": 0.8674,
+      "balanced_accuracy": 0.7412,
+      "precision": 0.1554,
+      "recall_POD": 0.6053,
+      "specificity": 0.8772,
+      "f1": 0.2473,
+      "f2": 0.3833,
+      "mcc": 0.2589,
+      "false_alarm_ratio_FAR": 0.8446,
+      "csi": 0.1411,
+      "heidke_skill_HSS": 0.2016,
+      "alerts_issued": 148
+    },
+    {
+      "threshold": 0.2,
+      "tp": 13,
+      "fp": 49,
+      "tn": 969,
+      "fn": 25,
+      "accuracy": 0.9299,
+      "balanced_accuracy": 0.647,
+      "precision": 0.2097,
+      "recall_POD": 0.3421,
+      "specificity": 0.9519,
+      "f1": 0.26,
+      "f2": 0.3037,
+      "mcc": 0.2329,
+      "false_alarm_ratio_FAR": 0.7903,
+      "csi": 0.1494,
+      "heidke_skill_HSS": 0.2254,
+      "alerts_issued": 62
+    },
+    {
+      "threshold": 0.3,
+      "tp": 10,
+      "fp": 24,
+      "tn": 994,
+      "fn": 28,
+      "accuracy": 0.9508,
+      "balanced_accuracy": 0.6198,
+      "precision": 0.2941,
+      "recall_POD": 0.2632,
+      "specificity": 0.9764,
+      "f1": 0.2778,
+      "f2": 0.2688,
+      "mcc": 0.2528,
+      "false_alarm_ratio_FAR": 0.7059,
+      "csi": 0.1613,
+      "heidke_skill_HSS": 0.2524,
+      "alerts_issued": 34
+    },
+    {
+      "threshold": 0.4,
+      "tp": 7,
+      "fp": 12,
+      "tn": 1006,
+      "fn": 31,
+      "accuracy": 0.9593,
+      "balanced_accuracy": 0.5862,
+      "precision": 0.3684,
+      "recall_POD": 0.1842,
+      "specificity": 0.9882,
+      "f1": 0.2456,
+      "f2": 0.2047,
+      "mcc": 0.2416,
+      "false_alarm_ratio_FAR": 0.6316,
+      "csi": 0.14,
+      "heidke_skill_HSS": 0.2271,
+      "alerts_issued": 19
+    },
+    {
+      "threshold": 0.5,
+      "tp": 3,
+      "fp": 4,
+      "tn": 1014,
+      "fn": 35,
+      "accuracy": 0.9631,
+      "balanced_accuracy": 0.5375,
+      "precision": 0.4286,
+      "recall_POD": 0.0789,
+      "specificity": 0.9961,
+      "f1": 0.1333,
+      "f2": 0.0943,
+      "mcc": 0.1722,
+      "false_alarm_ratio_FAR": 0.5714,
+      "csi": 0.0714,
+      "heidke_skill_HSS": 0.1235,
+      "alerts_issued": 7
+    },
+    {
+      "threshold": 0.6,
+      "tp": 1,
+      "fp": 3,
+      "tn": 1015,
+      "fn": 37,
+      "accuracy": 0.9621,
+      "balanced_accuracy": 0.5117,
+      "precision": 0.25,
+      "recall_POD": 0.0263,
+      "specificity": 0.9971,
+      "f1": 0.0476,
+      "f2": 0.0321,
+      "mcc": 0.0709,
+      "false_alarm_ratio_FAR": 0.75,
+      "csi": 0.0244,
+      "heidke_skill_HSS": 0.041,
+      "alerts_issued": 4
+    },
+    {
+      "threshold": 0.7,
+      "tp": 0,
+      "fp": 2,
+      "tn": 1016,
+      "fn": 38,
+      "accuracy": 0.9621,
+      "balanced_accuracy": 0.499,
+      "precision": 0.0,
+      "recall_POD": 0.0,
+      "specificity": 0.998,
+      "f1": 0.0,
+      "f2": 0.0,
+      "mcc": -0.0084,
+      "false_alarm_ratio_FAR": 1.0,
+      "csi": 0.0,
+      "heidke_skill_HSS": -0.0036,
+      "alerts_issued": 2
+    },
+    {
+      "threshold": 0.8,
+      "tp": 0,
+      "fp": 0,
+      "tn": 1018,
+      "fn": 38,
+      "accuracy": 0.964,
+      "balanced_accuracy": 0.5,
+      "precision": null,
+      "recall_POD": 0.0,
+      "specificity": 1.0,
+      "f1": null,
+      "f2": null,
+      "mcc": null,
+      "false_alarm_ratio_FAR": null,
+      "csi": 0.0,
+      "heidke_skill_HSS": 0.0,
+      "alerts_issued": 0
+    }
+  ],
+  "rolling_cv": {
+    "folds": [
+      {
+        "test_year": 2019,
+        "train_years": 24,
+        "n_test": 364,
+        "test_positives": 8,
+        "roc_auc": 0.8739,
+        "pr_auc": 0.1858
+      },
+      {
+        "test_year": 2020,
+        "train_years": 25,
+        "n_test": 365,
+        "test_positives": 21,
+        "roc_auc": 0.9176,
+        "pr_auc": 0.4742
+      },
+      {
+        "test_year": 2021,
+        "train_years": 26,
+        "n_test": 364,
+        "test_positives": 9,
+        "roc_auc": 0.8839,
+        "pr_auc": 0.2228
+      },
+      {
+        "test_year": 2022,
+        "train_years": 27,
+        "n_test": 364,
+        "test_positives": 17,
+        "roc_auc": 0.9474,
+        "pr_auc": 0.467
+      },
+      {
+        "test_year": 2023,
+        "train_years": 28,
+        "n_test": 364,
+        "test_positives": 22,
+        "roc_auc": 0.8809,
+        "pr_auc": 0.5419
+      }
+    ],
+    "roc_auc_mean": 0.9007,
+    "roc_auc_std": 0.0278,
+    "pr_auc_mean": 0.3783,
+    "pr_auc_std": 0.145
+  },
+  "feature_importance": [
+    {
+      "feature": "cloud_mean",
+      "importance": 0.0362
+    },
+    {
+      "feature": "wdir_cos",
+      "importance": 0.0329
+    },
+    {
+      "feature": "rh_chg_1d",
+      "importance": 0.0245
+    },
+    {
+      "feature": "precip_hours",
+      "importance": 0.0173
+    },
+    {
+      "feature": "pmsl",
+      "importance": 0.0109
+    },
+    {
+      "feature": "dew_chg_1d",
+      "importance": 0.0097
+    },
+    {
+      "feature": "wdir_sin",
+      "importance": 0.0093
+    },
+    {
+      "feature": "pmsl_chg_1d",
+      "importance": 0.0086
+    },
+    {
+      "feature": "rain_0d",
+      "importance": 0.0063
+    },
+    {
+      "feature": "doy_sin",
+      "importance": 0.0055
+    },
+    {
+      "feature": "doy_cos",
+      "importance": 0.005
+    },
+    {
+      "feature": "rain_60d",
+      "importance": 0.0039
+    },
+    {
+      "feature": "soil_moist",
+      "importance": 0.0035
+    },
+    {
+      "feature": "wetbulb_max",
+      "importance": 0.0034
+    },
+    {
+      "feature": "rain_30d",
+      "importance": 0.0033
+    },
+    {
+      "feature": "pmsl_anom_30d",
+      "importance": 0.0027
+    },
+    {
+      "feature": "gust_max",
+      "importance": -0.0008
+    },
+    {
+      "feature": "tmax",
+      "importance": -0.0011
+    },
+    {
+      "feature": "days_since_heavy",
+      "importance": -0.0014
+    },
+    {
+      "feature": "dew_chg_3d",
+      "importance": -0.0016
+    },
+    {
+      "feature": "rh_mean",
+      "importance": -0.0021
+    },
+    {
+      "feature": "rain_14d",
+      "importance": -0.0039
+    },
+    {
+      "feature": "temp_range",
+      "importance": -0.0042
+    },
+    {
+      "feature": "tmin",
+      "importance": -0.0043
+    },
+    {
+      "feature": "log_rain_7d",
+      "importance": -0.0045
+    },
+    {
+      "feature": "pmsl_chg_3d",
+      "importance": -0.0049
+    },
+    {
+      "feature": "swrad",
+      "importance": -0.0058
+    },
+    {
+      "feature": "log_rain_30d",
+      "importance": -0.0061
+    },
+    {
+      "feature": "rain_7d",
+      "importance": -0.0063
+    },
+    {
+      "feature": "wind_max",
+      "importance": -0.008
+    },
+    {
+      "feature": "rain_2d",
+      "importance": -0.0089
+    },
+    {
+      "feature": "rain_3d",
+      "importance": -0.0095
+    },
+    {
+      "feature": "rain_1d",
+      "importance": -0.0101
+    },
+    {
+      "feature": "log_rain_0d",
+      "importance": -0.0116
+    },
+    {
+      "feature": "dew_mean",
+      "importance": -0.0121
+    },
+    {
+      "feature": "et0",
+      "importance": -0.0135
+    },
+    {
+      "feature": "wet_streak",
+      "importance": -0.0152
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "checks": {
+      "test PR-AUC beats climatology (0.2262 > 0.1025)": true,
+      "test PR-AUC beats persistence (0.2262 > 0.2199)": true,
+      "Brier skill vs climatology > 0 (0.0338)": true,
+      "ROC-AUC 95% CI lower bound > 0.5 (0.8284)": true,
+      "enough events (train>=30, val>=5, test>=10)": true
+    }
+  },
+  "saved": true
+}
