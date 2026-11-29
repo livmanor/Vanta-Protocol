@@ -285,7 +285,19 @@ flowchart TB
 | **Tactical Map** | HTP hotspots, city grid, incidents, units, corridors, and independent hazard layers |
 | **Radar** | Radar, rain, wind, cloud, temperature, and pressure overlays |
 | **AI Briefing** | On-demand Predict (Groq), Prepare, and Respond (Gemini) workflow |
+| **Predict chat** | Multi-turn Predict questions on the same live snapshot. Advisory only |
 | **Citizen reports** | Photo and area intake, followed by watch-officer review |
+
+### Predict chat
+
+On the Action screen, select **Predict**. The chat thread sits on that card. Each send calls `POST /api/agents/predict/chat`. The server stores the thread in SQLite for the signed-in officer and sends Groq the new question, a capped window of earlier turns, and the same live snapshot a one-shot Predict run uses: focus-zone observations, the recent rainfall window, and `trained_model_forecasts` (rainfall, heavy rain, heat, and cyclone only when a real active fix is supplied). Groq is told to cite that snapshot and to say when a feed or model is missing. It is not asked to invent the numbers. The bubble shows the reply plus the snapshot that was actually attached.
+
+- Confirm Groq processing on the incident form before Send. If `GROQ_API_KEY` is unset, the chat returns an error and does not fill in a forecast.
+- **New conversation** calls `POST /api/agents/predict/conversations` and clears the thread. `GET /api/agents/predict/conversations/{id}` returns that officer's turns only.
+- **Use this conversation for Run all 3 agents** copies a short transcript into the incident instruction. The officer still confirms both providers and chooses Run. The copy does not dispatch anything.
+- Chat does not run Prepare or Respond and does not write incidents, units, SMS, or the operations calendar.
+- Groq sees at most the last 8 turns and about 6,000 characters of prior text. Older turns stay stored until the thread reaches 40 turns. A trimmed call says so on the reply.
+- A relative period such as "yesterday" or "last 7 days" selects that rainfall window. A named month is interpreted the same way as one-shot Predict. Anything else uses the default recent seven-day window, and the reply says which window it used.
 
 ## API quick links
 

@@ -106,9 +106,11 @@ async def init_db():
         from backend.auth.sessions import ensure_auth_tables
         from backend.auth.citizens import ensure_citizen_tables, ensure_upload_dir
         from backend.data_sources.cap_alerts import ensure_cap_table
+        from backend.agents.predict_chat import ensure_predict_chat_tables
         await ensure_auth_tables(db)
         await ensure_citizen_tables(db)
         await ensure_cap_table(db)
+        await ensure_predict_chat_tables(db)
         await db.commit()
         ensure_upload_dir()
 
