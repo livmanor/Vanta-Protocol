@@ -9,7 +9,7 @@ const agents = {
     icon: CloudRain,
     title: ['Predict', 'मौसम अनुमान', 'వాతావరణ అంచనా'],
     goal: ['Compare live forecasts with historical rainfall and recorded area impacts.', 'लाइव पूर्वानुमान की तुलना हाल की बारिश और दर्ज क्षेत्रीय प्रभावों से करें।', 'ప్రత్యక్ష అంచనాలను ఇటీవలి వర్షపాతం, నమోదైన ప్రాంతీయ ప్రభావాలతో పోల్చండి.'],
-    data: ['Live weather and flood risk, recent rainfall history, logged flood and road-block counts.', 'लाइव मौसम व बाढ़ जोखिम, हाल की वर्षा, दर्ज बाढ़ और सड़क अवरोधों की संख्या।', 'ప్రత్యక్ష వాతావరణం, వరద ప్రమాదం, ఇటీవలి వర్షపాతం, నమోదైన వరద/రోడ్డు మూసివేతల సంఖ్య.'],
+    data: ['Live weather, recent rainfall, logged impacts, and the trained rainfall, heavy-rain, heat-stress, and cyclone model outputs.', 'लाइव मौसम, हाल की वर्षा, दर्ज प्रभाव, और प्रशिक्षित वर्षा, भारी वर्षा, ताप-तनाव व चक्रवात मॉडल के परिणाम।', 'ప్రత్యక్ష వాతావరణం, ఇటీవలి వర్షపాతం, నమోదైన ప్రభావాలు, మరియు శిక్షణ పొందిన వర్షం, భారీ వర్షం, వేడి ఒత్తిడి, తుఫాను నమూనా ఫలితాలు.'],
     output: ['Rain-event comparison, focus areas, data gaps and officer verification checks.', 'बारिश की तुलना, ध्यान देने योग्य क्षेत्र, डेटा की कमी और अधिकारी जाँच।', 'వర్షపాతం పోలిక, దృష్టి ప్రాంతాలు, డేటా లోపాలు, అధికారి తనిఖీలు.'],
     placeholder: 'e.g. Last year flood in Hyderabad or Musi river overflow...'
   },
@@ -39,6 +39,57 @@ const SUGGESTION_CHIPS = [
 ];
 
 const AGENT_IDS = ['predict', 'prepare', 'respond'];
+const MODEL_FORECAST_ORDER = ['rainfall', 'heavy_rain', 'heatwave', 'cyclone'];
+
+function ModelForecastPanel({ forecasts }) {
+  if (!forecasts) return null;
+  const cards = MODEL_FORECAST_ORDER.map((id) => forecasts[id]).filter(Boolean);
+  if (!cards.length) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+        Model forecast
+      </div>
+      <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
+        {cards.map((card) => {
+          const metrics = card.test_metrics && typeof card.test_metrics === 'object'
+            ? Object.entries(card.test_metrics).filter(([, value]) => value !== null && value !== undefined)
+            : [];
+          return (
+            <div key={card.id} className="py-2.5 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-medium text-[#0F172A] text-[14px]">{card.name}</span>
+                <span className="text-[12px] uppercase text-[#64748B]">
+                  {card.available ? (card.confidence || card.method || 'reported') : 'unavailable'}
+                </span>
+              </div>
+              <p className="text-[14px] text-[#475569]">
+                {card.available ? card.headline : `Unavailable. ${card.unavailable_reason || 'Model output is unavailable.'}`}
+              </p>
+              {card.for_date && (
+                <div className="text-[12px] text-[#64748B]">Target: {card.for_date}</div>
+              )}
+              {card.available && card.alert !== null && card.alert !== undefined && (
+                <div className="text-[12px] text-[#09090B]">
+                  Alert {card.alert ? 'crossed' : 'not crossed'}
+                  {card.threshold !== null && card.threshold !== undefined ? ` · threshold ${card.threshold}` : ''}
+                </div>
+              )}
+              {metrics.length > 0 && (
+                <div className="text-[12px] text-[#64748B]">
+                  {metrics.map(([key, value]) => `${key} ${value}`).join(' · ')}
+                </div>
+              )}
+              {card.limitation && (
+                <p className="text-[12px] text-[#64748B]">{card.limitation}</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function agentCardStatus(id, loadingAgents, results, errors) {
   if (loadingAgents?.[id]) return 'running';
@@ -326,6 +377,7 @@ export default function AgentPanel({
                     {selectedResult.predict?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col gap-2">
                   <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
@@ -386,6 +438,7 @@ export default function AgentPanel({
                     {selectedResult.prepare?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.prepare?.readiness_actions || []).map((item, idx) => (
@@ -421,6 +474,7 @@ export default function AgentPanel({
                     {selectedResult.respond?.summary}
                   </p>
                 </div>
+                <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.respond?.priorities || []).map((item, idx) => (

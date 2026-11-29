@@ -337,6 +337,8 @@ Control-room endpoints require a session when `AUTH_REQUIRED=true`. Health and S
   - Daily grid totals cannot resolve sub-daily urban cloudbursts.
   - The saved file is the pre-2024 model that was evaluated. It is not refit on the test years (`refit_on_all_data: false`).
 
+- **Briefing agents and the trained models.** Before Predict calls Groq, it calls the same functions as `GET /api/predict/rain`, `/api/predict/hazards/rain`, `/api/predict/hazards/heatwave`, and — only for an active fix with a real latitude and longitude — `/api/predict/hazards/cyclone`. That snapshot is `model_forecasts` on the Predict response and `trained_model_forecasts` in the prompt. Groq is instructed to cite those figures and to say when a model is unavailable or low confidence. It is not asked to produce the numbers. Prepare and Respond stay on Gemini and receive the same snapshot. A failed or missing model is `available: false` with no stand-in value. The AI Briefing report shows the snapshot in a Model forecast panel. See `docs/MODEL_CARD.md`.
+
   **Commands:**
   ```bash
   # Retrain

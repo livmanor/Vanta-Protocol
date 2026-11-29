@@ -18,8 +18,10 @@ class PredictZoneAssessment(BaseModel):
 
 
 class PredictAgentOutput(BaseModel):
-    summary: str = Field(description="Short synthesis grounded in the supplied observations and forecasts; state limits clearly")
-    zone_assessments: List[PredictZoneAssessment] = Field(description="Qualitative evidence-based assessment for the supplied zones; use insufficient_data where source evidence is missing")
+    # Numeric model output is not a field here. Groq must not be asked to produce it.
+    # run_predict_agent attaches the service snapshot as model_forecasts on the API response.
+    summary: str = Field(description="Cite trained_model_forecasts exactly: target date, predicted mm or probability, alert threshold and whether it is crossed, confidence, test metrics, and the limitation. If available is false, say that model output is unavailable and quote unavailable_reason. Do not invent or replace any number.")
+    zone_assessments: List[PredictZoneAssessment] = Field(description="Qualitative evidence-based assessment for the supplied zones; use insufficient_data where source evidence is missing. Do not invent a probability for a zone.")
     focus_zones: List[ZoneFocus] = Field(description="Zero to three zones needing the closest review")
     data_gaps: List[str] = Field(description="Only missing or explicitly failed inputs in the supplied data")
 
