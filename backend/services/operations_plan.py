@@ -245,7 +245,11 @@ async def refresh_operations_plan(
                 )
                 route_lines.append(f"{item.name} → {route.shelter_name}")
             else:
-                details = f"{item.name} has {rain_text}. No shelter route could be calculated for this window.{alert_note}"
+                details = (
+                    f"{item.name} has {rain_text}. "
+                    "Road-network routing did not return a corridor (no verified destination, or the router was unreachable). "
+                    f"No route was invented.{alert_note}"
+                )
                 route_lines.append(f"{item.name} → route unavailable")
             events.append(_event(
                 f"plan-evac-{item.id}",

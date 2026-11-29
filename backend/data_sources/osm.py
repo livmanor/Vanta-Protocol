@@ -118,3 +118,92 @@ out center tags 25;
             "data": [],
             "error": "All Overpass API mirrors unreachable from this network"
         }
+
+
+def _facility_from_element(el: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    tags = el.get("tags") or {}
+    amenity = tags.get("amenity")
+    if tags.get("emergency") == "assembly_point":
+        kind = "assembly_point"
+    else:
+        kind = amenity
+    if kind not in ("shelter", "community_centre", "school", "assembly_point", "hospital"):
+        return None
+    lat = el.get("lat", (el.get("center") or {}).get("lat"))
+    lng = el.get("lon", (el.get("center") or {}).get("lon"))
+    if lat is None or lng is None:
+        return None
+    capacity = tags.get("capacity")
+    return {
+        "id": f"osm-{el.get('id')}",
+        "name": tags.get("name") or kind.replace("_", " ").title(),
+        "type": kind,
+        "lat": lat,
+        "lng": lng,
+        "capacity": capacity if capacity not in ("", None) else None,
+        "tags": tags,
+    }
+
+
+async def get_evacuation_destinations(lat: float, lng: float) -> Dict[str, Any]:
+    """Shelters, community halls, schools, and assembly points near one hotspot.
+
+    Schools and halls are OpenStreetMap places, not a confirmed GHMC relief-camp list.
+    The public Overpass `out` cap can truncate a dense area. A failure returns no places.
+    """
+    lat_r, lng_r = round(float(lat), 2), round(float(lng), 2)
+    cache_key = f"osm_evac_{lat_r}_{lng_r}"
+    cached = global_cache.get(cache_key)
+    if cached and not cached[2]:
+        data, fetched_at, _stale = cached
+        return {
+            "source": "OpenStreetMap Overpass API",
+            "status": "live",
+            "last_updated": fetched_at,
+            "data": data,
+            "error": None,
+        }
+
+    query = f"""
+[out:json][timeout:12];
+(
+  nwr["amenity"="shelter"](around:12000,{lat_r},{lng_r});
+  nwr["amenity"="community_centre"](around:12000,{lat_r},{lng_r});
+  nwr["amenity"="school"](around:8000,{lat_r},{lng_r});
+  nwr["emergency"="assembly_point"](around:12000,{lat_r},{lng_r});
+);
+out center tags 80;
+"""
+    raw = await _query_overpass(query, timeout=12.0)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if raw is not None:
+        facilities = []
+        for el in raw.get("elements") or []:
+            item = _facility_from_element(el)
+            if item:
+                facilities.append(item)
+        global_cache.set(cache_key, facilities, settings.OSM_CACHE_TTL, now_iso)
+        return {
+            "source": "OpenStreetMap Overpass API",
+            "status": "live",
+            "last_updated": now_iso,
+            "data": facilities,
+            "error": None,
+        }
+    if cached:
+        data, fetched_at, _stale = cached
+        return {
+            "source": "OpenStreetMap Overpass API",
+            "status": "stale",
+            "last_updated": fetched_at,
+            "data": data,
+            "error": "All Overpass mirrors unreachable; using the last destination list",
+        }
+    logger.error("Evacuation destination query failed. No shelter list will be invented.")
+    return {
+        "source": "OpenStreetMap Overpass API",
+        "status": "failed",
+        "last_updated": None,
+        "data": [],
+        "error": "All Overpass API mirrors unreachable from this network",
+    }

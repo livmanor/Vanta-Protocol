@@ -87,7 +87,7 @@ async def get_prepositioning_suggestions():
     if not units:
         return []
     risk_zones = await compute_real_risk_zones()
-    return generate_prepositioning_suggestions(units, risk_zones)
+    return await generate_prepositioning_suggestions(units, risk_zones)
 
 @router.post("/prepositioning/approve")
 async def approve_prepositioning(req: ApprovePrepositionRequest):

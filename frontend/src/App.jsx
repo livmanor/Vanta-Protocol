@@ -464,8 +464,17 @@ export default function App() {
       const res = await generateEvacuationRoute(zone.id, zone.name || zone.id, lat, lng);
       setActiveRoute(res);
     } catch (err) {
-      setActiveRoute(null);
-      setRouteNotice(err.message);
+      setRouteNotice(null);
+      setActiveRoute({
+        status: 'unavailable',
+        routing_status: 'unavailable',
+        zone_name: zone.name || zone.id,
+        zone_id: zone.id,
+        geometry: null,
+        message: err.message,
+        why_this: err.message,
+        source: 'OSRM (https://router.project-osrm.org/route/v1/driving)',
+      });
     } finally {
       setLoadingRoute(false);
     }
@@ -867,6 +876,7 @@ export default function App() {
                   setActiveTab('hazards');
                   setView('map');
                 }}
+                plannedRoutes={(agentResults?.prepare?.evacuation_routes || []).filter((item) => item?.geometry)}
                 citizenReports={citizenReports}
                 selectedCitizenReport={selectedCitizenReport}
                 onSelectCitizenReport={(report) => {
@@ -1292,6 +1302,13 @@ export default function App() {
                   loadingAgents={loadingAgents}
                   onRun={handleRunAgent}
                   onReviewPreparation={() => { setView('map'); setActiveTab('preposition'); }}
+                  onShowEvacuationRoute={(route) => {
+                    setActiveRoute(route);
+                    setRouteNotice(null);
+                    setMode('action');
+                    setView('map');
+                    setActiveTab('zones');
+                  }}
                   riskZones={riskZones}
                   operationsPlan={operationsPlan}
                 />

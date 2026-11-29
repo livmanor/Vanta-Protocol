@@ -163,6 +163,7 @@ export default function AgentPanel({
   loadingAgents = {},
   onRun,
   onReviewPreparation,
+  onShowEvacuationRoute,
   riskZones,
   operationsPlan,
 }) {
@@ -641,6 +642,45 @@ export default function AgentPanel({
                   </p>
                 </div>
                 <ModelForecastPanel forecasts={selectedResult.model_forecasts} />
+
+                <div className="flex flex-col gap-2">
+                  <div className="text-[12px] uppercase font-medium text-[#64748B] tracking-wider">
+                    Evacuation routes
+                  </div>
+                  {(selectedResult.evacuation_routes || []).length === 0 && (
+                    <p className="text-[13px] text-[#64748B]">No evacuation route was calculated for this run.</p>
+                  )}
+                  {(selectedResult.evacuation_routes || []).map((route) => {
+                    const ready = route.status === 'road_network' && route.geometry;
+                    const km = Number(route.distance_meters);
+                    const mins = Number(route.duration_seconds);
+                    return (
+                      <button
+                        key={route.zone_id || route.message}
+                        type="button"
+                        onClick={() => onShowEvacuationRoute?.(route)}
+                        className="text-left rounded-[6px] border border-[#E2E8F0] px-3 py-2 hover:bg-[#F8FAFC]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[#0F172A] text-[14px]">{route.zone_name || 'Hotspot'}</span>
+                          <span className={`text-[11px] font-medium ${ready ? 'text-[#16A34A]' : 'text-[#B45309]'}`}>
+                            {ready ? (route.freshness === 'stale' ? 'Stale road network' : 'Road network') : 'Unavailable'}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#475569] mt-1">
+                          {ready
+                            ? `${route.shelter_name} · ${Number.isFinite(km) ? `${(km / 1000).toFixed(1)} km` : 'distance not available'} · ${Number.isFinite(mins) ? `${Math.round(mins / 60)} min` : 'time not available'}`
+                            : (route.message || 'Road-network routing is unavailable. No route was invented.')}
+                        </p>
+                        <p className="text-[11px] text-[#64748B] mt-1">
+                          {route.source || 'OSRM'}
+                          {route.fetched_at ? ` · ${new Date(route.fetched_at).toLocaleString()}` : ''}
+                        </p>
+                      </button>
+                    );
+                  })}
+                  <p className="text-[12px] text-[#64748B]">Showing a route on the map does not dispatch anyone. Officer approval is still required.</p>
+                </div>
 
                 <div className="flex flex-col divide-y divide-[#E2E8F0] border-t border-b border-[#E2E8F0]">
                   {(selectedResult.prepare?.readiness_actions || []).map((item, idx) => (
