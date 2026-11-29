@@ -25,7 +25,8 @@ def _days_since(flag: pd.Series, cap=365) -> np.ndarray:
 
 
 def _calendar(x: pd.DataFrame, idx: pd.DatetimeIndex):
-    x["doy_sin"] = np.sin(2 * np.pi * idx.dayofyear / 365.25); x["doy_cos"] = np.cos(2 * np.pi * idx.dayofyear / 365.25)
+    doy = idx.day_of_year
+    x["doy_sin"] = np.sin(2 * np.pi * doy / 365.25); x["doy_cos"] = np.cos(2 * np.pi * doy / 365.25)
 
 
 def _wind_dir(x, d):
@@ -39,7 +40,7 @@ def _finish(x, valid, y_series, d, lead, name, label_def, source, persistence, a
     tgt = (idx + pd.Timedelta(days=lead))
     return Dataset(
         hazard=name, X=X, y=y_series[keep].astype(int).values, issue_dates=idx[keep],
-        split_year=idx[keep].year.values, clim_key=tgt[keep].dayofyear.values.clip(1, 366), n_clim_keys=366, clim_window=7,
+        split_year=idx[keep].year.values, clim_key=tgt[keep].day_of_year.values.clip(1, 366), n_clim_keys=366, clim_window=7,
         persistence=np.asarray(persistence)[keep], purge=(tgt.year.values != idx.year.values)[keep],
         block=idx[keep].to_period("M").astype(str).values, label_definition=label_def, data_source=source,
         aux=aux, synthetic=synthetic)
@@ -76,7 +77,7 @@ def build_rain_dataset(daily: pd.DataFrame, lead=1, heavy_mm=RAIN_MM_DEFAULT, so
 # ----------------------------------------------------------------------------- heat wave
 def doy_normals(tmax: pd.Series, years, smooth=15) -> pd.Series:
     t = tmax[tmax.index.year.isin(list(years))]
-    m = t.groupby(t.index.dayofyear).mean().reindex(range(1, 367))
+    m = t.groupby(t.index.day_of_year).mean().reindex(range(1, 367))
     m = m.fillna(m.mean()).interpolate(limit_direction="both")
     a = m.values; w = smooth // 2
     ext = np.concatenate([a[-w:], a, a[:w]])
@@ -87,9 +88,9 @@ def doy_normals(tmax: pd.Series, years, smooth=15) -> pd.Series:
 def build_heat_dataset(daily: pd.DataFrame, normals: pd.Series, lead=1, tmax_thr=HEAT_TMAX, depart=HEAT_DEPART,
                        abs_thr=HEAT_ABS, source="Open-Meteo ERA5", synthetic=False, for_inference: bool = False) -> Dataset:
     d = daily.asfreq("D"); tmax = d["tmax"]; x = pd.DataFrame(index=d.index)
-    nrm0 = pd.Series(normals.reindex(np.minimum(d.index.dayofyear.values, 366)).values, index=d.index)
+    nrm0 = pd.Series(normals.reindex(np.minimum(d.index.day_of_year.values, 366)).values, index=d.index)
     tgt = d.index + pd.Timedelta(days=lead)
-    nrm_t = pd.Series(normals.reindex(np.minimum(tgt.dayofyear.values, 366)).values, index=d.index)
+    nrm_t = pd.Series(normals.reindex(np.minimum(tgt.day_of_year.values, 366)).values, index=d.index)
     anom = tmax - nrm0
     x["tmax_0"] = tmax
     for k in (1, 2, 3):
@@ -112,17 +113,27 @@ def build_heat_dataset(daily: pd.DataFrame, normals: pd.Series, lead=1, tmax_thr
     y = ((fut >= tmax_thr) & (fut - nrm_t >= depart)) | (fut >= abs_thr)
     features_ready = x["rain_60d"].notna()
     valid = features_ready if for_inference else (fut.notna() & features_ready)
-    ld = (f"Event = heat-wave DAY on t+{lead}: Tmax >= {tmax_thr} C AND >= {depart} C above the day-of-year normal (normal computed from "
-          f"training years only), or Tmax >= {abs_thr} C (IMD plains criteria, day-level; IMD additionally needs 2 consecutive days to declare). "
-          "Tmax is the ERA5 grid-cell value, which can run cooler than a station thermometer.")
+    imd_plains = float(tmax_thr) == HEAT_TMAX and float(depart) == HEAT_DEPART and float(abs_thr) == HEAT_ABS
+    if imd_plains:
+        ld = (f"Event = heat-wave DAY on t+{lead}: Tmax >= {tmax_thr} C AND >= {depart} C above the day-of-year normal (normal computed from "
+              f"training years only), or Tmax >= {abs_thr} C (IMD plains criteria, day-level; IMD additionally needs 2 consecutive days to declare). "
+              "Tmax is the ERA5 grid-cell value, which can run cooler than a station thermometer.")
+    else:
+        ld = (f"Event = ERA5 heat-stress day on t+{lead}: grid-cell Tmax >= {tmax_thr:g} C AND >= {depart:g} C above the "
+              f"day-of-year normal computed from training years only, or Tmax >= {abs_thr:g} C. "
+              "This is NOT an IMD station heat-wave declaration. IMD plains criteria (Tmax >= 40 C and departure >= 4.5 C, "
+              "or Tmax >= 45 C) do not occur often enough on this ERA5 cell to train or test a classifier "
+              "(18 days in 1995-2020 and none in 2021-2026). The grid Tmax runs cooler than a city thermometer.")
     ds = _finish(x, valid, y, d, lead, "heatwave", ld, source, (-x["gap_0"]).fillna(-99).values,
-                 {"lead": lead, "tmax_thr": tmax_thr, "depart": depart, "abs_thr": abs_thr, "normals": normals.to_dict()}, synthetic)
+                 {"lead": lead, "tmax_thr": tmax_thr, "depart": depart, "abs_thr": abs_thr,
+                  "definition": "imd_plains" if imd_plains else "era5_heat_stress",
+                  "normals": normals.to_dict()}, synthetic)
     return ds
 
 
 def heat_label_prevalence(daily: pd.DataFrame, normals: pd.Series) -> pd.DataFrame:
     """Event-day counts under alternative heat definitions — helps pick a workable definition."""
-    t = daily["tmax"].dropna(); n = pd.Series(normals.reindex(np.minimum(t.index.dayofyear.values, 366)).values, index=t.index)
+    t = daily["tmax"].dropna(); n = pd.Series(normals.reindex(np.minimum(t.index.day_of_year.values, 366)).values, index=t.index)
     rows = [{"tmax_thr": a, "departure": b, "event_days": int(((t >= a) & (t - n >= b)).sum() + (t >= 45).sum() - ((t >= a) & (t - n >= b) & (t >= 45)).sum())}
             for a, b in [(40, 4.5), (40, 3.0), (38, 3.0), (38, 4.5)]]
     return pd.DataFrame(rows)

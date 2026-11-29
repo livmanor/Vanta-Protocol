@@ -17,8 +17,9 @@ Usage
 
 Outputs (only when model beats persistence MAE, climatology MAE, AND climatology PR-AUC)
 -----------------------------------------------------------------------------------------
-    models/rainfall/model.joblib   — full bundle (refit on all data after pre-2024 eval)
-    models/rainfall/metrics.json   — held-out pre-2024->2024+ test metrics & diagnostics
+    models/rainfall/model.joblib   — the pre-2024 model that was evaluated (not refit on test years)
+    models/rainfall/metrics.json   — held-out 2024+ test metrics for that same model
+    models/rainfall/report.md
 """
 from __future__ import annotations
 
@@ -107,8 +108,8 @@ def build(d: pd.DataFrame, *, for_inference: bool = False, heavy_mm: float = HEA
     # ---- season signal -------------------------------------------------------
     x["month_sin"] = np.sin(2 * np.pi * x.index.month / 12)
     x["month_cos"] = np.cos(2 * np.pi * x.index.month / 12)
-    x["doy_sin"]   = np.sin(2 * np.pi * x.index.dayofyear / 365)
-    x["doy_cos"]   = np.cos(2 * np.pi * x.index.dayofyear / 365)
+    x["doy_sin"]   = np.sin(2 * np.pi * x.index.day_of_year / 365)
+    x["doy_cos"]   = np.cos(2 * np.pi * x.index.day_of_year / 365)
 
     # ---- temperature range ---------------------------------------------------
     if "temperature_2m_max" in x.columns and "temperature_2m_min" in x.columns:
@@ -226,8 +227,8 @@ def _persistence_mae(test_df: pd.DataFrame) -> float:
 
 
 def _climatology_per_doy(train_df: pd.DataFrame, test_df: pd.DataFrame) -> np.ndarray:
-    doy_mean = train_df.groupby(train_df.index.dayofyear)["rain_next_mm"].mean()
-    return np.array([doy_mean.get(d, doy_mean.mean()) for d in test_df.index.dayofyear])
+    doy_mean = train_df.groupby(train_df.index.day_of_year)["rain_next_mm"].mean()
+    return np.array([doy_mean.get(d, doy_mean.mean()) for d in test_df.index.day_of_year])
 
 
 def _brier(y_true: np.ndarray, y_prob: np.ndarray) -> float:
@@ -307,7 +308,7 @@ def _expanding_cv(df: pd.DataFrame, n_splits: int = 5) -> dict:
     from sklearn.metrics import average_precision_score, mean_absolute_error, roc_auc_score
     from sklearn.model_selection import TimeSeriesSplit
 
-    X = df[FEATURES].fillna(0.0).infer_objects(copy=False)
+    X = df[FEATURES].fillna(0.0)
     yr = np.log1p(df["rain_next_mm"].clip(lower=0))
     yc = df["heavy_next"]
 
@@ -359,6 +360,37 @@ def _expanding_cv(df: pd.DataFrame, n_splits: int = 5) -> dict:
     }
 
 
+def _rainfall_report(metrics: dict) -> str:
+    """Short report for the model that was actually saved."""
+    ci = metrics.get("bootstrap_ci_95") or {}
+    lines = [
+        "# Next-day rainfall forecaster",
+        "",
+        f"Shipped model: **{metrics.get('shipped_model')}** fit on {metrics.get('shipped_rows')} days before {metrics.get('test_start')}.",
+        "It was not refit on the test years. The numbers below are that model's test-set scores.",
+        "",
+        f"- Source: {metrics.get('data_source')} ({metrics.get('data_start')} → {metrics.get('data_end')})",
+        f"- Location: Hyderabad {LAT}, {LON}",
+        f"- Features: {metrics.get('n_features')} (includes rain_0d; precipitation_probability_max is not a feature)",
+        f"- Heavy-rain label: next-day precipitation ≥ {metrics.get('heavy_mm')} mm",
+        f"- Train / test rows: {metrics.get('train_rows')} / {metrics.get('test_rows')}",
+        f"- Test heavy days: {metrics.get('test_heavy_days')}",
+        "",
+        "| Metric | Model | Baseline |",
+        "| --- | --- | --- |",
+        f"| MAE (mm) | {metrics.get('model_mae_mm')} | persistence {metrics.get('persistence_mae_mm')}; climatology {metrics.get('climatology_mae_mm')} |",
+        f"| Heavy-day MAE (mm) | {metrics.get('model_heavy_mae_mm')} | climatology {metrics.get('climatology_heavy_mae_mm')} |",
+        f"| PR-AUC | {metrics.get('model_pr_auc')} (95% CI {ci.get('pr_auc_ci95')}) | climatology {metrics.get('climatology_pr_auc')} |",
+        f"| ROC-AUC | {metrics.get('model_roc_auc')} (95% CI {ci.get('roc_auc_ci95')}) | — |",
+        f"| Brier | {metrics.get('model_brier')} | climatology {metrics.get('climatology_brier')} |",
+        "",
+        "Heavy-day MAE is reported separately because all-day MAE hides the error on the wettest days. The regressor still misses cloudburst amounts.",
+        "Live inference uses the Open-Meteo forecast API for recent days; training used the archive. `precipitation_probability_max` is returned beside the forecast for comparison and is not fed to the model.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def evaluate_and_optionally_save(
     *,
     heavy_mm: float = HEAVY_MM,
@@ -401,8 +433,8 @@ def evaluate_and_optionally_save(
         print(f"ERROR: insufficient rows (train={len(train_df)}, test={len(test_df)}).")
         return 1, {}
 
-    X_tr = train_df[FEATURES].fillna(0.0).infer_objects(copy=False)
-    X_te = test_df[FEATURES].fillna(0.0).infer_objects(copy=False)
+    X_tr = train_df[FEATURES].fillna(0.0)
+    X_te = test_df[FEATURES].fillna(0.0)
     yr_tr = np.log1p(train_df["rain_next_mm"].clip(lower=0))
 
     yc_tr = train_df["heavy_next"]
@@ -425,9 +457,9 @@ def evaluate_and_optionally_save(
     clim_pred = _climatology_per_doy(train_df, test_df)
     clim_mae = float(mean_absolute_error(test_df["rain_next_mm"], clim_pred))
 
-    doy_pheavy = train_df.groupby(train_df.index.dayofyear)["heavy_next"].mean().fillna(0.0)
+    doy_pheavy = train_df.groupby(train_df.index.day_of_year)["heavy_next"].mean().fillna(0.0)
     overall_pheavy = float(yc_tr.mean())
-    clim_prob_te = np.array([doy_pheavy.get(d, overall_pheavy) for d in test_df.index.dayofyear])
+    clim_prob_te = np.array([doy_pheavy.get(d, overall_pheavy) for d in test_df.index.day_of_year])
     clim_brier = _brier(yc_te.values, clim_prob_te)
     clim_prauc = average_precision_score(yc_te, clim_prob_te) if pos_te > 0 else float("nan")
 
@@ -531,7 +563,10 @@ def evaluate_and_optionally_save(
         "data_start": str(actual_start),
         "data_end": str(actual_end),
         "refit_on_all_data": False,
-        "test_metrics_source": "pre_2024_model_only",
+        "shipped_model": "pre_2024_evaluated_model",
+        "test_metrics_source": "same_model_as_shipped",
+        "n_features": len(FEATURES),
+        "features": list(FEATURES),
     }
 
     if not save:
@@ -544,22 +579,14 @@ def evaluate_and_optionally_save(
         print(f"  Beats climatology PR-AUC: {beats_pr_auc}")
         return 2, metrics
 
-    print("\nModel passed gate — refitting on all available data before saving …")
-    X_all = df[FEATURES].fillna(0.0).infer_objects(copy=False)
-    yr_all = np.log1p(df["rain_next_mm"].clip(lower=0))
-    yc_all = df["heavy_next"]
-    reg_all, cls_all = _make_models()
-    reg_all.fit(X_all, yr_all)
-    cls_all.fit(X_all, yc_all)
-
-    metrics["refit_on_all_data"] = True
-    metrics["refit_rows"] = len(X_all)
+    print("\nModel passed gate — saving the pre-2024 model that was evaluated (not refit on test years).")
+    metrics["shipped_rows"] = len(X_tr)
 
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     trained_at = datetime.now(timezone.utc).isoformat()
     bundle = {
-        "regressor": reg_all,
-        "classifier": cls_all,
+        "regressor": reg,
+        "classifier": cls,
         "features": FEATURES,
         "heavy_mm": heavy_mm,
         "version": date.today().isoformat(),
@@ -573,8 +600,10 @@ def evaluate_and_optionally_save(
 
     joblib.dump(bundle, MODEL_DIR / "model.joblib")
     (MODEL_DIR / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-    print(f"Saved -> {MODEL_DIR / 'model.joblib'} (refit on {len(X_all)} days; metrics from pre-2024 model)")
+    (MODEL_DIR / "report.md").write_text(_rainfall_report(metrics), encoding="utf-8")
+    print(f"Saved -> {MODEL_DIR / 'model.joblib'} (fit on {len(X_tr)} pre-2024 days; this is the evaluated model)")
     print(f"Saved -> {MODEL_DIR / 'metrics.json'}")
+    print(f"Saved -> {MODEL_DIR / 'report.md'}")
     return 0, metrics
 
 

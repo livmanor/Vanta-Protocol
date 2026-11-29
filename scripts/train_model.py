@@ -1,15 +1,23 @@
 """Label-gated rainfall evaluation for Hyderabad waterlogging positives.
 
-Modes:
-  event_day_eval  — default when labels clear the gate. Ranks/alerts on
-                    2025-06-01..2025-09-30 without treating unlabelled days
-                    as negatives. No single-class model fitting.
-  loeo            — leave-one-event-out precision/recall (needs both classes).
+This script does not fit a flood classifier. The committed labels are
+positives only, and unlabelled days are not treated as negatives.
 
-Uncertain / unlabelled days are never invented as negatives.
+Commands:
+  python scripts/train_model.py event_day_eval
+      Rank rainfall rules on 2025-06-01..2025-09-30. No precision, because
+      there are no verified negatives.
+  python scripts/train_model.py loeo
+      Refuses. Leave-one-event-out precision/recall needs both classes.
+  python scripts/train_model.py --data data/labels/hyderabad_events.csv --out models/flood
+      Refuses to write a model and prints the gate. The old --data training
+      command is not a trainer.
+
+The served flood product is the rule-based risk engine.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 from collections import defaultdict
@@ -26,6 +34,7 @@ from backend.config import settings
 from scripts.label_schema import (
     LABELS_PATH,
     MIN_EVENTS,
+    MIN_NEGATIVES,
     MIN_POSITIVES,
     read_rows,
     training_gate,
@@ -360,18 +369,51 @@ def event_day_eval() -> int:
     return 0
 
 
+def _refuse_classifier(path: Path, summary: dict) -> int:
+    print("No flood classifier was fit, and nothing was written.")
+    print(
+        f"Labels at {path}: {summary['positives']} verified positives, "
+        f"{summary['negatives']} verified negatives "
+        f"(need >= {MIN_NEGATIVES} negatives and >= {MIN_POSITIVES} positives, "
+        f"across >= {MIN_EVENTS} events in each class)."
+    )
+    print("Unlabelled days are not negatives. Rainfall products are not flood ground truth.")
+    print("The served flood product is the rule-based risk engine (method=rule_based), not this script.")
+    print("For a rainfall-rule report that does not invent negatives:")
+    print("  python scripts/train_model.py event_day_eval")
+    if summary["rejected"]:
+        print(f"Rejected rows: {len(summary['rejected'])}")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    mode = args[0] if args else "event_day_eval"
-    if mode in {"event_day_eval", "eval", "default"}:
-        return event_day_eval()
-    if mode == "loeo":
+    parser = argparse.ArgumentParser(description="Honest waterlogging evaluation. Does not fit a flood classifier.")
+    parser.add_argument("mode", nargs="?", default=None, choices=["event_day_eval", "eval", "default", "loeo"])
+    parser.add_argument("--data", default=None, help="Label CSV. Training is still refused while the gate is closed.")
+    parser.add_argument("--out", default=None, help="Ignored. No classifier artifact is written.")
+    args = parser.parse_args(argv)
+    data_path = Path(args.data) if args.data else LABELS_PATH
+    if not data_path.is_absolute():
+        data_path = ROOT / data_path
+    training_attempt = args.mode == "loeo" or args.data is not None or args.out is not None
+    if training_attempt:
+        if not data_path.exists():
+            print(f"Label file not found: {data_path}")
+            print(f"Committed labels are at {LABELS_PATH}")
+            print("No flood classifier was fit.")
+            return 2
+        summary = training_gate(read_rows(data_path), ist_today())
+        if not summary["ready"]:
+            return _refuse_classifier(data_path, summary)
         print(
-            "loeo precision/recall mode is disabled while the label file is single-class. "
-            "Use: python scripts/train_model.py event_day_eval"
+            "The label gate is open, but this script still does not fit a classifier. "
+            "Add a chronological, leave-one-event-out trainer before saving anything to --out. "
+            "No model was written."
         )
-        return 1
-    print(f"Unknown mode {mode!r}. Use event_day_eval.")
+        return 2
+    if args.mode in {None, "event_day_eval", "eval", "default"}:
+        return event_day_eval()
+    print(f"Unknown mode {args.mode!r}. Use event_day_eval.")
     return 1
 
 
