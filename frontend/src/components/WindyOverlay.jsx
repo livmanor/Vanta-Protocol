@@ -49,7 +49,7 @@ export default function WindyOverlay({ compact = false, onExpand = null }) {
       overlay: selectedOverlay,
       product: selectedOverlay === 'radar' ? 'radar' : selectedModel,
       menu: '',
-      message: 'true',
+      message: '',
       marker: 'true',
       calendar: 'now',
       pressure: showPressure ? 'true' : '',

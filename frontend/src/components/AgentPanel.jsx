@@ -151,8 +151,6 @@ export default function AgentPanel({
   const { language } = useLanguage();
   const langIndex = language === 'hi' ? 1 : language === 'te' ? 2 : 0;
   const [selected, setSelected] = useState('predict');
-  const [groqConsent, setGroqConsent] = useState(true);
-  const [geminiConsent, setGeminiConsent] = useState(true);
   const [historyQuery, setHistoryQuery] = useState('');
   const [areaQuery, setAreaQuery] = useState('');
   const [replayDate, setReplayDate] = useState('');
@@ -160,8 +158,6 @@ export default function AgentPanel({
 
   const selectedResult = results[selected];
   const current = agents[selected];
-  const agentConfigured = selected === 'predict' ? status?.groq_configured : status?.configured;
-  const consent = selected === 'predict' ? groqConsent : geminiConsent;
   const anyRunning = AGENT_IDS.some((id) => loadingAgents?.[id]);
   const zoneName = (id) => riskZones?.find(zone => zone.id === id)?.name || Object.values(results).flatMap(result => result?.analysis_areas || []).find(area => area.zone_id === id)?.zone_name || id;
 
@@ -191,16 +187,15 @@ export default function AgentPanel({
 
   const handleTriggerRun = (agentId = selected) => {
     const configured = agentId === 'predict' ? status?.groq_configured : status?.configured;
-    const agentConsent = agentId === 'predict' ? groqConsent : geminiConsent;
-    if (!configured || !agentConsent) return;
-    onRun(agentId, agentConsent, language, buildInputs());
+    if (!configured) return;
+    onRun(agentId, true, language, buildInputs());
   };
 
   const handleRunAll = async () => {
     if (!canRunAll || !onRunAll) return;
     await onRunAll({
-      confirmGoogleProcessing: geminiConsent,
-      confirmGroqProcessing: groqConsent,
+      confirmGoogleProcessing: true,
+      confirmGroqProcessing: true,
       runLanguage: language,
       inputs: buildInputs(),
     });
@@ -224,8 +219,6 @@ export default function AgentPanel({
 
   const canRunAll = Boolean(
     historyQuery.trim() &&
-    groqConsent &&
-    geminiConsent &&
     status?.groq_configured &&
     status?.configured &&
     !anyRunning
@@ -234,7 +227,6 @@ export default function AgentPanel({
   const getRunAllDisabledReason = () => {
     if (!historyQuery.trim()) return 'Enter an incident instruction';
     if (!status?.groq_configured || !status?.configured) return 'AI models not fully configured.';
-    if (!groqConsent || !geminiConsent) return 'Confirm both provider disclosures.';
     return '';
   };
 
@@ -301,17 +293,6 @@ export default function AgentPanel({
         <p className="text-[12px] text-[#64748B]">
           Leave the date empty for the live forecast. A date replays that past day from the Open-Meteo archive, using only earlier days as features, and does not write to live operations. Points more than 40 km from the training cell are not scored.
         </p>
-
-        <div className="flex flex-col gap-2 text-[12px] text-[#475569]">
-          <label className="inline-flex items-center gap-2">
-            <input type="checkbox" checked={groqConsent} onChange={(e) => setGroqConsent(e.target.checked)} />
-            Confirm Groq processing for Predict on this run
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input type="checkbox" checked={geminiConsent} onChange={(e) => setGeminiConsent(e.target.checked)} />
-            Confirm Google Gemini processing for Prepare and Respond on this run
-          </label>
-        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-[#E2E8F0]">
           <div className="text-[12px] text-[#64748B]">
@@ -389,7 +370,7 @@ export default function AgentPanel({
               <button
                 type="button"
                 onClick={() => handleTriggerRun(id)}
-                disabled={anyRunning || !configured || !(id === 'predict' ? groqConsent : geminiConsent) || !historyQuery.trim()}
+                disabled={anyRunning || !configured || !historyQuery.trim()}
                 className="mt-auto vp-btn vp-btn-secondary self-start"
               >
                 {loadingAgents?.[id] ? (
@@ -407,7 +388,7 @@ export default function AgentPanel({
       <div className={selected === 'predict' ? 'contents' : 'hidden'} aria-hidden={selected !== 'predict'}>
         <PredictChat
           groqConfigured={Boolean(status?.groq_configured)}
-          groqConsent={groqConsent}
+          groqConsent={true}
           onUseForRunAll={(text) => setHistoryQuery(text)}
         />
       </div>
