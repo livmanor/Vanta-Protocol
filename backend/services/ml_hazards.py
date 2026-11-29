@@ -112,6 +112,20 @@ async def _fetch_recent_weather(days: int = 65) -> Optional[pd.DataFrame]:
     return df
 
 
+def _event_probability(scores) -> float:
+    """Positive-class probability from a hazard bundle or a raw classifier.
+
+    ``HazardBundle.predict_proba`` already returns calibrated P(event) with
+    shape ``(n,)``. A sklearn estimator returns shape ``(n, 2)``.
+    """
+    arr = np.asarray(scores, dtype=float)
+    if arr.ndim == 1:
+        return float(arr[0])
+    if arr.ndim == 2 and arr.shape[1] >= 2:
+        return float(arr[0, 1])
+    raise TypeError(f"predict_proba returned shape {arr.shape}; expected (n,) or (n, 2)")
+
+
 def _infer(bundle, X_row: pd.DataFrame) -> tuple[float, bool]:
     """Return (p_event, alert) from a single-row feature DataFrame."""
     feats = bundle.features
@@ -120,9 +134,18 @@ def _infer(bundle, X_row: pd.DataFrame) -> tuple[float, bool]:
             X_row = X_row.copy()
             X_row[col] = np.nan
     X = X_row[feats].fillna(0.0).infer_objects(copy=False)
-    p = float(bundle.predict_proba(X)[0, 1])
+    p = _event_probability(bundle.predict_proba(X))
     alert = p >= bundle.threshold
     return p, alert
+
+
+def _forecast_issue_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """History the forecast is issued from.
+
+    Open-Meteo ``forecast_days=1`` puts the target day in the last row (same
+    contract as the rainfall forecaster). Features use every earlier day.
+    """
+    return df.iloc[:-1]
 
 
 # ── heavy rain ────────────────────────────────────────────────────────────────
@@ -143,14 +166,17 @@ async def predict_heavy_rain() -> Optional[dict]:
     if df is None or len(df) < 62:
         return None
 
-    # Build rain features using the same builder
+    # Same feature code as training, but keep the latest day even though its
+    # next-day rainfall (the label) has not been observed yet.
     from backend.ml.hazards import build_rain_dataset
     aux = bundle.aux or {}
     heavy_mm = aux.get("heavy_mm", 15.6)
-    lead = aux.get("lead", 1)
+    lead = int(aux.get("lead", 1))
+    hist = _forecast_issue_frame(df)
     try:
-        ds = build_rain_dataset(df.iloc[:-1], lead=lead, heavy_mm=heavy_mm,
-                                source="Open-Meteo Forecast API (live)")
+        ds = build_rain_dataset(hist, lead=lead, heavy_mm=heavy_mm,
+                                source="Open-Meteo Forecast API (live)",
+                                for_inference=True)
     except Exception as exc:
         logger.warning("Rain feature engineering failed: %s", exc)
         return None
@@ -160,10 +186,13 @@ async def predict_heavy_rain() -> Optional[dict]:
 
     last = ds.X.iloc[[-1]]
     p, alert = _infer(bundle, last)
+    # Issued from the last complete day; the target is `lead` days later.
+    # With forecast_days=1 and lead=1 that is the final API day, not the day after it.
+    for_date = pd.Timestamp(ds.issue_dates[-1]) + pd.Timedelta(days=lead)
 
     result = {
         "hazard": "heavy_rain",
-        "for_date": str((df.index[-1] + pd.Timedelta(days=lead)).date()),
+        "for_date": str(for_date.date()),
         "p_event": round(p, 4),
         "alert": alert,
         "threshold": round(bundle.threshold, 4),
@@ -208,9 +237,11 @@ async def predict_heatwave() -> Optional[dict]:
         from backend.ml.hazards import build_heat_dataset, doy_normals
         # Recompute normals using all available history (best effort for inference)
         normals = doy_normals(df["tmax"].dropna(), years=range(df.index.year.min(), df.index.year.max()))
-        ds = build_heat_dataset(df.iloc[:-1], normals, lead=lead,
+        hist = _forecast_issue_frame(df)
+        ds = build_heat_dataset(hist, normals, lead=lead,
                                 tmax_thr=tmax_thr, depart=depart,
-                                source="Open-Meteo Forecast API (live)")
+                                source="Open-Meteo Forecast API (live)",
+                                for_inference=True)
     except Exception as exc:
         logger.warning("Heat feature engineering failed: %s", exc)
         return None
@@ -220,10 +251,11 @@ async def predict_heatwave() -> Optional[dict]:
 
     last = ds.X.iloc[[-1]]
     p, alert = _infer(bundle, last)
+    for_date = pd.Timestamp(ds.issue_dates[-1]) + pd.Timedelta(days=int(lead))
 
     result = {
         "hazard": "heatwave",
-        "for_date": str((df.index[-1] + pd.Timedelta(days=lead)).date()),
+        "for_date": str(for_date.date()),
         "p_event": round(p, 4),
         "alert": alert,
         "threshold": round(bundle.threshold, 4),
